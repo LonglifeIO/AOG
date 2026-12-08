@@ -2,99 +2,50 @@
 [![Node >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](https://www.typescriptlang.org)
 
-# AOG — Multi-Agent CLI Orchestrator
+# AOG — a switchboard for Claude Code, Codex and Gemini
 
-**AOG** (Anthropic, OpenAI, Google) is an open-source MCP server that orchestrates Claude Code, Codex CLI, and Gemini CLI as a collaborative multi-agent coding team. Multiple models work the same problem independently, then cross-review and synthesize — applied to CLI coding agents working on real code.
+**AOG** (Anthropic, OpenAI, Google) is an MCP server for Claude Code. Claude
+does the work itself; AOG gives it three hand-offs to other models and a
+daily budget:
 
-```mermaid
-block-beta
-  columns 3
+| Hand-off | Model | What you get |
+|----------|-------|--------------|
+| `aog_consult` | Codex (GPT) | One read-only second opinion, plus a 3-line summary |
+| `aog_research` | Gemini, via the Antigravity CLI (`agy`) | One web-grounded research run, saved to `research/{slug}.md` with sources, plus a 5-line summary |
+| `aog_image` | Codex's built-in image tool | One image, saved where you ask |
 
-  space Client["MCP Client"] space
-  space:3
-  space AOG["AOG Server &mdash; Router &bull; Orchestrator &bull; State"] space
-  space:3
-  Claude["Claude Code\nPlanning"] Codex["Codex CLI\nSpeed"] Gemini["Gemini CLI\nResearch"]
-  space:3
-  space Review["Cross-Review &bull; Scoring &bull; Synthesis"] space
+Each hand-off is **one** model call. Codex and Gemini calls are capped per day
+and spaced apart. The multi-agent **council** (every CLI works the task in
+parallel, cross-reviews, a chairman merges) is still here, but only when a
+call asks for it with `mode: "council"`.
 
-  Client --> AOG
-  AOG --> Claude
-  AOG --> Codex
-  AOG --> Gemini
-  Claude --> Review
-  Codex --> Review
-  Gemini --> Review
-
-  style Client fill:#1e293b,stroke:#334155,color:#e2e8f0
-  style AOG fill:#2d3748,stroke:#4a5568,color:#e2e8f0
-  style Claude fill:#d97706,stroke:#b45309,color:#fff
-  style Codex fill:#059669,stroke:#047857,color:#fff
-  style Gemini fill:#2563eb,stroke:#1d4ed8,color:#fff
-  style Review fill:#7c3aed,stroke:#6d28d9,color:#fff
-```
-
-## See It In Action
-
-A single `council_run` dispatched the same task to all three agents in parallel worktrees:
-
-| Agent | What It Built |
-|-------|--------------|
-| **Claude** | Clean 9-line implementation using `Date.now()` |
-| **Codex** | 13-line version with a `HealthStatus` TypeScript interface and `process.uptime()` |
-| **Gemini** | 12-line version with JSDoc documentation and `process.uptime()` |
-
-All three implementations were anonymized, cross-reviewed, and scored. The chairman merged the best parts — Codex's type interface with Gemini's docs. Total time: ~82 seconds.
+Priorities: fewer model calls, less back-and-forth, short answers.
 
 ## Prerequisites
 
-- **Node.js** >= 20
-- **Git** (for worktree isolation)
-- At least one of:
-  - [Claude Code](https://claude.ai/code) (Claude Max subscription)
-  - [Codex CLI](https://openai.com/codex) (ChatGPT Plus/Pro subscription)
-  - [Gemini CLI](https://github.com/google-gemini/gemini-cli) (Google account, free tier available)
+- **Node.js** >= 20 and **Git**
+- Signed in to the CLIs you want to use (each with its own subscription):
+  - [Claude Code](https://claude.ai/code): the client; AOG's default solo agent
+  - [Codex CLI](https://openai.com/codex) (ChatGPT plan): consult and image
+  - Antigravity CLI `agy` (Google AI plan): research
 
-> **Don't have all three?** AOG works with any subset — even just one CLI.
-> Council mode silently falls back to solo on single-CLI environments
-> with a one-time stderr notice. Pass `mode: "solo"` to opt out of
-> council on any individual call.
+AOG works with any subset. A hand-off whose CLI is missing fails fast with a
+one-line reason.
+
+Windows, macOS and Linux are supported. On Windows AOG runs natively; WSL is
+not needed.
 
 ## Setup
 
-### 1. Verify CLIs are installed
+### 1. Check the CLIs
 
 ```bash
-claude --version   # Need 2.1+
-codex --version    # Need 0.106+
-gemini --version   # Need 0.30+
+claude --version
+codex --version     # 0.16x+; `codex login status` should say ChatGPT
+agy --version       # `agy usage` shows your quota
 ```
 
-### 2. Verify each CLI is authenticated
-
-Run these one at a time. Each should return JSON and exit cleanly.
-
-```bash
-claude -p "say hi" --output-format json --max-turns 1
-codex exec "say hi" --full-auto --json
-gemini -p "say hi" --output-format json --yolo
-```
-
-If Gemini asks for auth, run `gemini` interactively first to complete Google OAuth.
-
-### 3. Install and register AOG
-
-> **Your project must be a git repository.** AOG uses git worktrees for agent isolation. Run `git init` if needed.
-
-**Option A — Install from npm:**
-
-```bash
-claude mcp add --transport stdio aog -- npx -y aog-mcp-server
-```
-
-> **AOG runs council mode by default** (uses all available CLIs in parallel). For single-agent behavior, pass `mode: "solo"` or set `defaults.mode: solo` in `aog.config.yaml`.
-
-**Option B — Run from source:**
+### 2. Install and register AOG
 
 ```bash
 git clone https://github.com/LonglifeIO/AOG.git
@@ -104,84 +55,138 @@ npm run build
 claude mcp add --transport stdio aog -- node /path/to/AOG/dist/index.js
 ```
 
-### 4. Verify AOG is registered
+### 3. Add the skill
 
-```bash
-claude mcp list   # Should show 'aog'
-```
+Copy `skills/aog-switchboard/` into your Claude Code skills folder
+(`~/.claude/skills/` or your project's `.claude/skills/`). The skill tells
+Claude when a hand-off is worth a scarce call:
+- **consult** for high-stakes or irreversible changes, or when you ask;
+- **research** only when the answer needs current sources;
+- never chain hand-offs without asking.
 
-### 5. First test
+### 4. Try it
 
-Ask Claude Code:
+> "Get a second opinion from Codex on this migration plan before I run it."
 
-> "Use AOG to build a rate limiter for the API endpoints"
+> "Research the current Node.js LTS schedule."
 
-AOG runs this as a council by default — every available CLI builds the
-feature in parallel git worktrees, cross-reviews, and a chairman merges
-the best of each. Three opinions, one call. Pass `mode: "solo"` if you
-just want one agent.
+> "Make a 1024×1024 app icon of a paper plane, save it to assets/icon.png."
 
-## How AOG Works
-
-AOG runs every task as a **council** by default. You ask once; every
-available CLI works the problem in parallel git worktrees; outputs are
-anonymized and cross-reviewed; a chairman (Claude by default) synthesizes
-the best of each into a single result.
-
-When you want a single agent for cost or speed, pass `mode: "solo"` and
-AOG routes by task type. When you need multi-stage workflows with
-approval gates, use `aog_pipeline`.
+> "How much AOG budget is left today?"
 
 ## Tools
 
-| Tool | Job | Default behavior |
-|------|-----|------------------|
-| **`aog_build`** | Implement / fix / refactor a task | Council on every call. `mode: "solo"` for single agent. |
-| **`aog_research`** | Investigate a question, write structured findings | Council. Output: `research/{slug}.md`. |
-| **`aog_synthesize`** | Turn research into an implementation plan | Council. Output: `docs/IMPLEMENTATION-PLAN.md`. `then_build: true` chains into `aog_build`. |
-| **`aog_pipeline`** | Multi-stage YAML workflow | Per-template. For approval gates, conditional stages, custom per-stage agent selection. |
-| **`aog_status`** | Inspect a session | Returns progress, diffs, reviews. |
-| **`aog_cancel`** | Stop a session | Terminates agents and removes worktrees. |
-| `aog_council` | **Deprecated alias** | Forwards to `aog_build` with `mode: "council"`. Removed in v2.1.0. |
+| Tool | Job | Default |
+|------|-----|---------|
+| **`aog_consult`** | Read-only second opinion | codex, one call, `--sandbox read-only` |
+| **`aog_research`** | Web research → `research/{slug}.md` | gemini via agy, solo, read-only; AOG writes the file |
+| **`aog_image`** | One image → `out_path` | codex built-in image tool |
+| **`aog_usage`** | Today's calls vs. caps | no model call |
+| `aog_build` | Implement / fix / refactor | solo: one call to claude. `mode: "council"` for the council |
+| `aog_synthesize` | Research → implementation plan | solo: claude. `then_build: true` chains into `aog_build` |
+| `aog_pipeline` | Multi-stage YAML workflow | per template |
+| `aog_status` / `aog_cancel` | Inspect / stop a session | — |
+| `aog_council` | **Deprecated alias** → `aog_build` with `mode: "council"` | removed in v2.1.0 |
 
-### Operations are independent
+With Claude Code as the client you rarely need `aog_build`; Claude does the
+work itself. It is there for other MCP clients and for council runs.
 
-Research, synthesize, and build are separate calls. The MCP client
-chains them — there's no forced pipeline. For from-scratch work,
-`aog_research` → `aog_synthesize` → `aog_build` works as three explicit
-calls. To shortcut the latter two, pass `then_build: true` to
-`aog_synthesize` — both phases run council by default.
+### Hand-off details
 
-### Single-agent escape hatch
+- **`aog_consult {question, context_file?, agent?}`**
+  - Small context files are inlined. Large ones are referenced by path; codex
+    reads them itself in its read-only sandbox.
+  - Returns `{ answer, summary: [3 lines] }`.
+- **`aog_research {question, agent?, output_path?}`**
+  - agy runs in a fresh empty temp folder with no `--mode` flag, because plan
+    mode writes a plan instead of answering. AOG checks the folder is still
+    empty afterwards.
+  - The answer is written to `research/{slug}.md` with a Summary and a
+    Sources section.
+  - Returns `{ output_path, summary: [5 lines], sources }`.
+  - There is no fallback: if agy is missing or signed out, you get a one-line
+    reason.
+- **`aog_image {prompt, out_path}`**
+  - Codex runs in an empty scratch folder and is told to use only its
+    built-in image tool, never an API-key fallback.
+  - AOG copies the newest file from `~/.codex/generated_images/<thread_id>/`
+    (or `$CODEX_HOME`) to `out_path`.
+  - Returns `{ path, bytes }`.
 
-`mode: "solo"` runs one CLI with the routing-by-strength matrix:
+## Budgets
 
-| Tool | task_type | Routes to |
-|------|-----------|-----------|
-| `aog_build` | IMPLEMENT (default) | Claude |
-| `aog_build` | GENERATE | Codex |
-| `aog_build` | RESEARCH / REVIEW / ANALYZE | Gemini |
-| `aog_build` | DEBUG / REFACTOR / MIGRATE | Claude |
-| `aog_research` | (n/a) | Gemini |
-| `aog_synthesize` | (n/a) | Claude |
+Set in `aog.config.yaml`. Every agent call goes through the budget, council
+included.
 
-See `docs/routing.md` for the full table including fallbacks. Set
-`defaults.mode: solo` in `aog.config.yaml` to flip the global default.
+| Preset | claude | codex | gemini |
+|--------|--------|-------|--------|
+| `lean` | uncapped | 4/day | 2/day |
+| `balanced` (default) | uncapped | 10/day | 5/day |
+| `deep` | uncapped | 25/day | 12/day |
 
-### Single-CLI users
+- **Spacing:** calls to one agent never overlap. Each starts at least
+  `min_interval_seconds` after the previous one ended: gemini 30 s, codex
+  10 s by default.
+- **Over the cap:** the call is **not made**. You get
+  `status: "over_budget"` with a one-line reason. The cap resets at local
+  midnight.
+- **Log:** every call and refusal goes to `.aog/usage.jsonl` (agent, purpose,
+  status, duration, tokens). Caps are counted from this file, so they survive
+  restarts. They are per project directory.
 
-If only one CLI is installed, council mode silently falls back to solo
-and prints a one-time stderr notice (`Council mode requires 2+ CLIs;
-running solo with claude.`). Every tool works with any subset.
+## Configuration
+
+`aog.config.yaml` in the project root. Everything is optional:
+
+```yaml
+billing: subscription   # strip provider API keys from child processes (default) | inherit
+
+budget:
+  preset: balanced      # lean | balanced | deep
+  max_calls_per_day:    # per-agent overrides; null = uncapped
+    codex: 10
+    gemini: 5
+  min_interval_seconds:
+    gemini: 30
+    codex: 10
+
+agents:
+  claude:
+    model: sonnet       # alias kept; codex and gemini use their CLI's default
+  codex:
+    disable_mcp_servers: true   # turn off your Codex MCP servers for AOG calls
+  gemini:
+    cli: agy            # agy (default) | gemini (legacy Gemini CLI)
+    # model: gemini-…   # must start with "gemini"; Orchestrator models are refused
+
+defaults:
+  mode: solo            # solo (default) | council
+  chairman: claude
+  timeout: 300000
+```
+
+**Billing.** In `subscription` mode, AOG removes `ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY`, `GEMINI_API_KEY` and `GOOGLE_API_KEY` from every process it
+spawns, so each CLI uses its own sign-in instead of a metered key. It prints a
+one-time notice naming what it removed. Your own shell is not touched.
+
+## Council (opt-in)
+
+Pass `mode: "council"` to `aog_build`, `aog_research` or `aog_synthesize`:
+
+1. Every available CLI works the task in its own git worktree, in parallel.
+2. Outputs are anonymized and cross-reviewed.
+3. A chairman (claude by default) merges the result.
+
+This costs one call per CLI plus reviews and the chairman, all counted
+against the budget. Council needs a git repo with at least one commit. With
+only one CLI available it degrades to solo with a notice. See
+`docs/routing.md` and ADR-013 / ADR-014.
 
 ### Pipeline templates
 
-`aog_pipeline` is the customization surface for advanced workflows —
-approval gates, conditional stages, per-stage agent selection. For the
-common research → plan → build flow, prefer `aog_synthesize` with
-`then_build: true`.
-
-Built-in templates available via `aog_pipeline`:
+`aog_pipeline` runs multi-stage YAML workflows: approval gates, conditional
+stages, per-stage agents.
 
 | Template | Stages |
 |----------|--------|
@@ -189,147 +194,53 @@ Built-in templates available via `aog_pipeline`:
 | **quick-fix** | fix → test → review |
 | **migration** | scan → approve → implement → test → review → synthesize |
 | **dependency-update** | analyze → update → test → review |
-| **research-synthesis** | synthesize → plan → approve → build (custom variant of the `then_build` shortcut, with an interactive approval gate) |
+| **research-synthesis** | synthesize → plan → approve → build |
 
-To customize a template, drop a YAML override at `.aog/templates/{name}.yaml`
-in your project. AOG loads user overrides first; otherwise the built-in
-hardcoded defaults are used.
-
-## Token Efficiency
-
-AOG is designed for token-constrained environments (Claude Pro, API budgets).
-
-- **`task_file` param** — All tools accept `task_file` as an alternative to `task`. Write your spec to a temp file and pass the path instead of inlining thousands of characters. Same result, saves the caller's output tokens.
-- **Compact responses** — Tool responses contain only `taskId`, `status`, `summary`, `files_changed`, `duration_ms`, and `session_path`. Full diffs, reviews, and synthesis details go to `.aog/sessions/` on disk. Use `council_status` with `detail_level: "diffs"` or `"full"` to retrieve more.
-- **Lean prompts** — Worker instructions, cross-review prompts, and synthesis prompts are minimized. Reviews use `git diff --stat` instead of full diffs.
-- **Debug logging** — Set `AOG_DEBUG_TOKENS=true` to log token estimates (chars/4) per session in `.aog/sessions/{taskId}.json`.
-
-## Live Progress
-
-AOG pushes MCP progress notifications throughout every run, including a
-heartbeat during long agent spawns so you never stare at a silent spinner.
-A council run (the default) looks like this:
-
-```
-Council started — 3 agents (claude, codex, gemini)
-Worktrees created for claude, codex, gemini
-claude: implementing…
-codex: implementing…
-gemini: implementing…
-claude:5s ⟳ | codex:5s ⟳ | gemini:5s ⟳
-claude:10s ⟳ | codex:10s ⟳ | gemini:10s ⟳
-claude:15s ⟳ | codex:15s ✓ 2f | gemini:15s ⟳
-codex: done (15s, 2 files changed)
-claude:20s ⟳ | codex:15s ✓ 2f | gemini:20s ⟳
-gemini: done (24s, 4 files changed)
-claude: done (28s, 3 files changed)
-Running tests…
-Tests: 3/3 agents passed
-Cross-review started (claude, codex, gemini)
-Cross-review complete
-Chairman claude synthesizing…
-Synthesis complete (best-wins)
-```
-
-Solo runs (`mode: "solo"`) emit a per-agent heartbeat every ~8s with
-elapsed time. Pipeline sequential stages emit one per stage. The icons:
-
-- `⟳` running
-- `✓` completed
-- `✗` failed
-- `2f` files-changed counter once a worktree is committed
-
-Every notification also lands in `.aog/sessions/{taskId}.json` so you can
-replay a run after the fact.
-
-## Submodule Support
-
-Git worktrees automatically run `git submodule update --init --recursive` after creation, so projects with submodules (e.g. shared libraries tracked as separate repos) work out of the box.
+Override a template with `.aog/templates/{name}.yaml` in your project.
 
 ## Security
 
-- **Spawns official CLI binaries only** — no OAuth token extraction, no SDK auth hacks
-- **Git worktree isolation** — each agent works in its own directory
-- **Output sanitization** — strips prompt injection patterns between agents
-- **Approval gates** — configurable human-in-the-loop at critical pipeline stages
-- **Audit logging** — all operations logged to `.aog/sessions/`
-
-## Configuration
-
-Create `aog.config.yaml` in your project root:
-
-```yaml
-agents:
-  claude:
-    enabled: true
-    model: sonnet
-    maxTurns: 20
-    maxBudgetUsd: 5.0
-  codex:
-    enabled: true
-    model: gpt-5.4
-  gemini:
-    enabled: true
-    model: gemini-2.5-pro
-
-defaults:
-  mode: council        # 'council' (default) or 'solo' — global default for build/research/synthesize
-  chairman: claude
-  timeout: 300000
-  pipeline: full-council
-
-security:
-  require_approval_before_merge: true
-  allow_permission_bypass: true
-  max_parallel_agents: 3
-  max_budget_per_task_usd: 10.0
-  audit_logging: true
-```
+- **Official CLI binaries only.** No SDK auth, no token extraction. AOG never
+  reads, copies or stores a CLI's credentials.
+- **Read-only hand-offs:** codex `--sandbox read-only`; agy in an empty
+  scratch folder.
+- **Billing isolation:** provider API keys are stripped from child processes
+  by default.
+- **Git worktree isolation** for council; **output sanitization** between
+  agents; audit and usage logs in `.aog/`.
 
 ## Development
 
 ```bash
-git clone https://github.com/LonglifeIO/AOG.git
-cd AOG
 npm install
-npm run build   # Compile TypeScript
-npm run dev     # Start MCP server with tsx
+npm run lint       # tsc --noEmit
+npm run build
+npm run test:run   # unit tests use recorded fixtures; no live CLI calls
 ```
 
-## Migration from v1.x
+The legacy Gemini CLI integration test makes a live call and runs only with
+`AOG_RUN_GEMINI_INTEGRATION=1`.
 
-v2.0.0 makes council the default for `aog_build`, `aog_research`, and
-`aog_synthesize`. If you scripted against v1.x:
+## Migration from v2.0.x
 
-| What you did | What to do now |
-|--------------|----------------|
-| Called `aog_build` and expected single-agent behavior | Pass `mode: "solo"`, or set `defaults.mode: solo` in `aog.config.yaml`. |
-| Called `aog_council` for multi-agent runs | Continue calling `aog_council` — it's now a deprecation alias forwarding to `aog_build` with `mode: "council"`. Removed in v2.1.0. Migrate to `aog_build` directly. |
-| Called `council_delegate`, `council_run`, `council_pipeline`, `council_status`, or `council_cancel` | These v1.x legacy aliases are **removed** in v2.0.0. Use `aog_build` (with `mode: "solo"`), `aog_build` (council by default), `aog_pipeline`, `aog_status`, and `aog_cancel` respectively. |
-
-The default-behavior change is breaking at the cost/latency level —
-council mode runs every available CLI in parallel and uses
-2-3× the tokens of solo for a single call. The trade-off is a chairman
-synthesis that merges the best of each. Solo remains a one-flag opt-out.
-
-## Not Yet Built
-
-- `aog init` setup wizard
-- Container isolation mode
-- Pipeline resume after approval pause
-- Metrics / learned adaptive routing
-
-## Contributing
-
-This project is in early development. Issues, bug reports, and PRs welcome.
-See `docs/decisions/` for architecture context before making major changes.
+| Before | Now |
+|--------|-----|
+| `aog_build` / `aog_research` / `aog_synthesize` ran a council by default | Solo by default. Pass `mode: "council"` for the council. |
+| Solo `aog_build` routed by `task_type` (e.g. GENERATE → codex) | Solo goes to claude unless you pass `agent`. |
+| Solo `aog_research` let the agent write the file, falling back gemini → claude | agy answers read-only; AOG writes the file; no fallback. |
+| Gemini seat ran the Gemini CLI | It runs `agy`. Set `agents.gemini.cli: gemini` for the legacy path. |
+| No call limits | Daily caps and spacing per agent (`budget:`). |
 
 ## Troubleshooting
 
-- **"MCP failed to reconnect"** → Rebuild with `npm run build`, then re-register with `claude mcp add`
-- **Gemini auth error** → Run `gemini` interactively to complete Google OAuth, then retry
-- **Codex timeout** → Check your ChatGPT Plus/Pro subscription is active
-- **AOG works with any subset of CLIs** — you don't need all three installed
+- **`over_budget`:** you hit today's cap. Run `aog_usage`, wait for local
+  midnight, or raise `budget.max_calls_per_day.<agent>`.
+- **`agy is not signed in`:** run `agy` once in a terminal and sign in.
+- **`agy quota exhausted`:** check `agy usage` and wait for the reset.
+- **A hand-off says `<cli> not available`:** AOG checks `<cli> --version` at
+  startup. Install or fix the CLI, then restart the MCP server.
+- **"MCP failed to reconnect":** run `npm run build`, then `claude mcp add`
+  again.
 
 ## License
 

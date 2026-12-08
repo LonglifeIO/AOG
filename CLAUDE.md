@@ -1,116 +1,123 @@
-# AOG — CLI Council MCP Server
+# AOG — Switchboard MCP Server
 
 ## Status
 
-v2.0.0 — council is now the default for `aog_build`, `aog_research`,
-and `aog_synthesize`. Single-CLI environments auto-degrade to solo with
-a stderr notice. Solo mode (the prior default) is still available via
-`mode: "solo"` or `defaults.mode: solo` in `aog.config.yaml`.
+Branch `revive/switchboard` (package version still 2.0.1). AOG is a
+switchboard: the MCP client (Claude Code) does the work itself, and AOG
+gives it three budgeted hand-offs:
+- `aog_consult`: one read-only second opinion from codex;
+- `aog_research`: one web-grounded run from gemini via `agy`;
+- `aog_image`: one image from codex's built-in tool.
 
-## What is this?
-
-AOG (Anthropic, OpenAI, Google) is an MCP server that orchestrates Claude Code,
-Codex CLI, and Gemini CLI as a collaborative multi-agent coding team. It
-implements the "CLI Council" pattern — inspired by multi-model council
-approaches, adapted for CLI coding agents working on real code.
+Solo is the default mode. Council runs only when a call passes
+`mode: "council"`. See `docs/decisions/015-switchboard.md`.
 
 ## Architecture
 
 ```
-MCP Client (Claude Desktop / Cursor / VS Code)
+MCP Client (Claude Code)
   └── AOG MCP Server (TypeScript, stdio)
-       ├── Agent Manager (Claude/Codex/Gemini spawners)
-       ├── Worktree Manager (git isolation)
-       ├── Pipeline Engine (YAML-driven state machine)
-       ├── Council (fan-out → cross-review → synthesis)
-       ├── Router (task type → agent selection)
-       ├── Interaction (decision gates, liveness, progress)
-       ├── Conflict (file scoping, detection, resolution)
-       └── Dispatch (worker environment, instructions, skills)
+       ├── Tools: consult / research / image / usage (+ build, synthesize, pipeline, status, cancel)
+       ├── Agent Manager: spawners + UsageLedger (daily caps, spacing, .aog/usage.jsonl)
+       │     claude.ts · codex.ts · agy.ts (gemini seat) · gemini.ts (legacy)
+       ├── utils/cli.ts: cross-platform launch, --version detection, billing env
+       ├── Council (opt-in): fan-out → cross-review → chairman synthesis
+       ├── Worktree Manager (git isolation, council only)
+       ├── Pipeline Engine (YAML templates)
+       └── Router: solo → claude unless the tool or `agent` says otherwise
 ```
-
-## Default behavior: council on every task
-
-`aog_build`, `aog_research`, and `aog_synthesize` all run as a council
-by default: every available CLI works the same task in parallel git
-worktrees, outputs are anonymized and cross-reviewed, and a chairman
-(Claude by default) synthesizes the result.
-
-## Two escape hatches
-
-- **`mode: "solo"`** — single-agent routing-by-strength. Cost or speed
-  escape for trivial tasks. AOG picks the CLI best suited to the
-  `task_type` (or honors an explicit `agent`).
-- **`aog_pipeline`** — multi-stage YAML workflow with custom stages,
-  approval gates, and per-stage agent selection.
-
-## Single-CLI graceful fallback
-
-If only one CLI is installed and authenticated, council mode silently
-falls back to solo with a one-time stderr notice. AOG works with any
-subset of CLIs.
 
 ## Key Design Decisions
 
-- **CLI binary spawning only** — no SDK auth, no OAuth extraction (ToS-safe)
-- **Git worktrees for isolation** — agents work in parallel without conflicts
-- **Built-in git operations** — no external MCP server dependency for core ops
-- **File-based state** — JSON sessions in `.aog/` for crash recovery
-- **Output from git, not prose** — diffs extracted via `git diff merge-base..branch`
-- **stdin: "ignore"** — critical for spawning CLIs via execa (prevents stdin contention)
+- **One model call per hand-off.** Budgets are enforced in
+  `AgentManager.spawn`, the single chokepoint for every agent call, council
+  included.
+- **CLI binary spawning only.** No SDK auth, no API-key paths, and never
+  read, copy or store a CLI's credentials.
+- **`billing: subscription` (default)** strips provider API keys from child
+  processes. Every spawn uses `spawnOptions()` / `runCli()` / `runShell()`
+  from `src/utils/cli.ts`, which set `extendEnv: false` and
+  `stdin: "ignore"`.
+- **Cross-platform.**
+  - Detect a CLI with `<bin> --version`, never `which`.
+  - Run shell commands with execa `shell: true`, never `sh -c`.
+  - On Windows, launch `.exe` files directly. For npm `.cmd` shims, run the
+    JS target with node; cmd.exe truncates multi-line arguments.
+- **The gemini seat is `agy`.** Rules:
+  - always pass `--print-timeout`;
+  - Gemini models only (the slug starts with `gemini`, no Orchestrator);
+  - read-only calls run in an empty temp folder with no `--mode` flag,
+    because `--mode plan` writes a plan instead of answering.
+- **Codex.**
+  - Writes use `--sandbox workspace-write`, read-only calls use
+    `--sandbox read-only`; the old auto-approve flag is gone.
+  - Turn off the user's MCP servers per call with
+    `-c mcp_servers.<name>.enabled=false`.
+  - Generated images land in `$CODEX_HOME/generated_images/<thread_id>/`.
+- **Git worktrees** isolate council agents. **File-based state** lives in
+  `.aog/` (sessions, `usage.jsonl`).
 
-## Project Structure (78 files, 34 TypeScript modules)
+## Project Structure
 
-- `src/server.ts` — MCP server with 6 primary tools + `aog_council` deprecation alias
-- `src/agents/` — Per-CLI spawners (claude.ts, codex.ts, gemini.ts), generic base, manager
-- `src/worktree/` — Git worktree lifecycle, merge-base diff extraction
-- `src/council/` — Operation-aware fan-out + cross-review + chairman synthesis. `pipeline.ts` orchestrates; `guardrails.ts` wraps prompts per operation. Build scores 50/30/20 (test/review/impact); research/synthesize score 0/70/30 (review/depth).
-- `src/pipeline/` — YAML template engine, state machine, inter-stage context
-- `src/router/` — Task type → agent routing matrix
-- `src/tools/` — MCP tool handlers (build, research, synthesize, pipeline, status, cancel; delegate.ts is the internal solo-mode helper)
-- `src/interaction/` — Decision gates, liveness monitoring, progress reporting
-- `src/conflict/` — File scoping, overlap detection, resolution strategies
-- `src/dispatch/` — Worker environment setup, per-CLI instruction generation
-- `src/utils/` — Output parsers, sanitization, config loader, process management
-- `templates/` — 5 YAML pipeline templates including research-synthesis
-- `skills/` — 7 cross-CLI SKILL.md skills (agentskills.io standard)
+- `src/server.ts`: MCP server and tool registration (`aog_council` is a
+  deprecated alias).
+- `src/agents/`: spawners (`claude.ts`, `codex.ts`, `agy.ts`, legacy
+  `gemini.ts`), `generic.ts`, and `manager.ts` (config wiring + ledger).
+- `src/tools/`:
+  - `consult.ts`, `research.ts`, `image.ts`, `usage.ts`, plus `handoff.ts`
+    (summary and URL helpers);
+  - `build.ts`, `synthesize.ts`, `pipeline.ts`, `status.ts`, `cancel.ts`,
+    and `delegate.ts` (solo helper).
+- `src/utils/budget.ts`: presets, `UsageLedger`, over-budget results.
+- `src/utils/cli.ts`: `resolveCli`, `detectCli`, `runCli`, `runShell`,
+  `childEnv`, billing mode.
+- `src/utils/config.ts`: `aog.config.yaml` loader. Defaults: solo,
+  balanced, subscription, agy.
+- `src/council/`, `src/pipeline/`, `src/worktree/`, `src/router/`,
+  `src/interaction/`, `src/conflict/`, `src/dispatch/`: as in v2.0.
+- `skills/aog-switchboard/SKILL.md`: tells Claude Code when to hand off.
+- `src/__tests__/fixtures/`: scrubbed live CLI output plus labelled
+  synthetic error envelopes.
 
 ## Development
 
 ```bash
 npm install
-npm run build        # Compile TypeScript
-npm run dev          # Run with tsx
-npm test             # Run vitest (no tests yet)
+npm run lint       # tsc --noEmit
+npm run build      # node one-liner clean + tsc (works on Windows)
+npm run test:run   # vitest; fixtures only, no live CLI calls
 ```
 
 ## MCP Tools
 
 | Tool | Description |
 |------|-------------|
-| `aog_build` | Implement / fix / refactor. Council by default; `mode: "solo"` for single agent. |
-| `aog_research` | Investigate, write `research/{slug}.md`. Council by default. |
-| `aog_synthesize` | Research → plan. Council by default. `then_build: true` chains into `aog_build`. |
-| `aog_pipeline` | Run a named multi-stage YAML pipeline. |
-| `aog_status` | Inspect a running or completed session. |
-| `aog_cancel` | Stop a running session and clean up worktrees. |
-| `aog_council` | **Deprecated alias** → forwards to `aog_build` mode=council. Removed in v2.1.0. |
+| `aog_consult` | Read-only second opinion (codex default). Answer + 3-line summary. |
+| `aog_research` | Solo: agy web research; AOG writes `research/{slug}.md`. Path + 5-line summary. `mode: "council"` for council. |
+| `aog_image` | Codex built-in image tool → `out_path`. |
+| `aog_usage` | Today's calls per agent vs. caps. No model call. |
+| `aog_build` | Solo: one claude call. `mode: "council"` for the council. |
+| `aog_synthesize` | Research → plan (claude). `then_build: true` chains into `aog_build`. |
+| `aog_pipeline` | Named multi-stage YAML pipeline. |
+| `aog_status` / `aog_cancel` | Inspect / stop a session. |
+| `aog_council` | **Deprecated alias** → `aog_build` mode=council. Removed in v2.1.0. |
 
 ## Conventions
 
-- TypeScript strict mode, ES2022 target
-- Use `execa` for child processes with `stdin: "ignore"`
-- Use `simple-git` for git operations
-- Use `zod` for all schemas
-- All inter-agent context is structured JSON (never raw conversation)
-- Agent output is sanitized before passing to other agents
-- State persists to `.aog/sessions/` with atomic writes
-- Registry operations use a promise-based lock to prevent race conditions
+- TypeScript strict mode, ES2022 target.
+- Spawn through `src/utils/cli.ts` helpers (execa, `stdin: "ignore"`,
+  filtered env).
+- Use `simple-git` for git operations and `zod` for all schemas.
+- Inter-agent context is structured JSON, and agent output is sanitized
+  before it is passed to other agents.
+- State persists to `.aog/` with atomic writes for sessions and append-only
+  writes for `usage.jsonl`.
+- Live CLI calls never run in unit tests; use the fixtures.
 
 ## Not Yet Built
 
 - `aog init` setup wizard
 - Container isolation mode
 - Pipeline resume after approval pause
-- Metrics / learned adaptive routing
+- Account-wide (cross-project) budget ledger
 - Codex native MCP server backend
