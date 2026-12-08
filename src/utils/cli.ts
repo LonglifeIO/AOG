@@ -14,6 +14,10 @@ import { noticeOnce } from "./notices.js";
  * - childEnv / spawnOptions: the env every AOG child process gets. In
  *   billing "subscription" mode, provider API keys are stripped so each
  *   CLI uses its own sign-in instead of a metered key.
+ *   Exception: git run through simple-git (worktrees, diffs) inherits the
+ *   environment. simple-git refuses an explicit env that contains EDITOR,
+ *   PAGER, GIT_ASKPASS, GIT_SSH_COMMAND, GIT_CONFIG_* and similar unless
+ *   its "unsafe" overrides are enabled; git itself reads no provider keys.
  */
 
 export type BillingMode = "subscription" | "inherit";

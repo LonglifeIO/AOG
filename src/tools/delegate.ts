@@ -100,7 +100,10 @@ export async function handleDelegate(
     return {
       taskId,
       status: result.status,
-      summary: `${agent} completed in ${(result.duration_ms / 1000).toFixed(1)}s`,
+      summary:
+        result.status === "completed"
+          ? `${agent} completed in ${(result.duration_ms / 1000).toFixed(1)}s`
+          : `${agent} ${result.status.replace("_", " ")}: ${result.result.replace(/\s+/g, " ").slice(0, 200)}`,
       result: result.result || "",
       files_changed: filesChanged,
       duration_ms: result.duration_ms,

@@ -151,13 +151,10 @@ budget:
     codex: 10
 
 agents:
-  claude:
-    model: sonnet       # alias kept; codex and gemini use their CLI's default
   codex:
     disable_mcp_servers: true   # turn off your Codex MCP servers for AOG calls
   gemini:
     cli: agy            # agy (default) | gemini (legacy Gemini CLI)
-    # model: gemini-…   # must start with "gemini"; Orchestrator models are refused
 
 defaults:
   mode: solo            # solo (default) | council
@@ -165,10 +162,23 @@ defaults:
   timeout: 300000
 ```
 
+**Models.** Each CLI uses its own default model. To choose one, pass `model`
+on the tool call (`aog_build`, `aog_research`, `aog_synthesize`).
+- **On the gemini seat** the model must start with `gemini`. Orchestrator
+  models and Claude/GPT models offered through agy are refused.
+- **`agents.<id>.model` in the config** is accepted but not passed to the
+  CLIs (unchanged from v2.0).
+
 **Billing.** In `subscription` mode, AOG removes `ANTHROPIC_API_KEY`,
-`OPENAI_API_KEY`, `GEMINI_API_KEY` and `GOOGLE_API_KEY` from every process it
-spawns, so each CLI uses its own sign-in instead of a metered key. It prints a
-one-time notice naming what it removed. Your own shell is not touched.
+`OPENAI_API_KEY`, `GEMINI_API_KEY` and `GOOGLE_API_KEY` from every agent CLI,
+version check and test command it spawns. Each CLI then uses its own sign-in
+instead of a metered key. AOG prints a one-time notice naming what it removed,
+and your own shell is not touched.
+
+One exception: git commands run through simple-git (worktrees, diffs)
+inherit your environment. simple-git refuses an explicit environment that
+contains `EDITOR`, `PAGER`, `GIT_ASKPASS` and similar unless its safety
+checks are turned off. Git itself reads no provider keys.
 
 ## Council (opt-in)
 
