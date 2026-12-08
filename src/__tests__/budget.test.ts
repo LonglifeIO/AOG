@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { UsageLedger, resolveBudget, localDay, type Clock } from "../utils/budget.js";
@@ -170,14 +170,47 @@ describe("spacing (min_interval_seconds)", () => {
 });
 
 describe("usage log", () => {
-  it("logs every call and refusal to .aog/usage.jsonl", async () => {
+  it("logs start + finish per call and one event per refusal, with project, tool and model", async () => {
     const clock = fakeClock();
-    const ledger = new UsageLedger(dir, resolveBudget({ max_calls_per_day: { gemini: 1 } }), clock);
-    await ledger.run("gemini", meta("research"), async () => okResult("gemini"));
+    const ledger = new UsageLedger(dir, resolveBudget({ max_calls_per_day: { gemini: 1 } }), clock, "/proj/a");
+    await ledger.run("gemini", meta("research"), async () => {
+      clock.t += 1500;
+      return okResult("gemini");
+    });
     await ledger.run("gemini", meta("research"), async () => okResult("gemini"));
     const lines = readFileSync(join(dir, "usage.jsonl"), "utf-8").trim().split("\n").map((l) => JSON.parse(l));
-    expect(lines.map((l) => l.status)).toEqual(["completed", "over_budget"]);
-    expect(lines[0]).toMatchObject({ agent: "gemini", binary: "agy", purpose: "research", day: localDay(clock.t), tokens_in: 10, tokens_out: 5 });
+    expect(lines.map((l) => l.event)).toEqual(["start", "finish", "over_budget"]);
+    expect(lines[0].call_id).toBe(lines[1].call_id);
+    for (const l of lines) {
+      expect(l).toMatchObject({ agent: "gemini", binary: "agy", tool: "research", model: "default", day: localDay(clock.t) });
+      expect(typeof l.ts).toBe("string");
+      expect(typeof l.duration_ms).toBe("number");
+      expect(l.project).toMatch(/proj[\\/]a$/);
+    }
+    expect(lines[1]).toMatchObject({ status: "completed", duration_ms: 1500, tokens_in: 10, tokens_out: 5 });
+  });
+
+  it("caps count every project on the machine (shared ledger)", async () => {
+    const clock = fakeClock();
+    const b = resolveBudget({ max_calls_per_day: { codex: 2 }, min_interval_seconds: { codex: 0 } });
+    await new UsageLedger(dir, b, clock, "/proj/a").run("codex", meta("consult"), async () => okResult("codex"));
+    await new UsageLedger(dir, b, clock, "/proj/b").run("codex", meta("consult"), async () => okResult("codex"));
+    const third = await new UsageLedger(dir, b, clock, "/proj/c").run("codex", meta("consult"), async () => okResult("codex"));
+    expect(third.status).toBe("over_budget");
+    const s = await new UsageLedger(dir, b, clock, "/proj/a").summary();
+    expect(s.agents.codex).toMatchObject({ calls: 2, this_project: 1 });
+  });
+
+  it("a started call with no finish (crash, other process) still counts and spaces", async () => {
+    const clock = fakeClock();
+    writeFileSync(
+      join(dir, "usage.jsonl"),
+      JSON.stringify({ event: "start", call_id: "x", ts: new Date(clock.t - 5000).toISOString(), day: localDay(clock.t), project: "/p", agent: "gemini", binary: "agy", tool: "research", model: "default", task_id: "t", duration_ms: 0 }) + "\n"
+    );
+    const ledger = new UsageLedger(dir, resolveBudget(), clock);
+    await ledger.run("gemini", meta(), async () => okResult("gemini"));
+    expect(clock.slept).toEqual([25_000]);
+    expect((await ledger.summary()).agents.gemini.calls).toBe(2);
   });
 
   it("summary reports today's calls against caps", async () => {
@@ -186,7 +219,7 @@ describe("usage log", () => {
     await ledger.run("codex", meta("consult"), async () => okResult("codex"));
     const s = await ledger.summary();
     expect(s.preset).toBe("balanced");
-    expect(s.agents.codex).toMatchObject({ calls: 1, cap: 10, remaining: 9, min_interval_seconds: 10 });
+    expect(s.agents.codex).toMatchObject({ calls: 1, this_project: 1, cap: 10, remaining: 9, min_interval_seconds: 10 });
     expect(s.agents.claude).toMatchObject({ calls: 0, cap: null, remaining: null });
   });
 });

@@ -16,7 +16,8 @@ Every agent call, solo or council, goes through the budget in
 `AgentManager.spawn`:
 - a daily cap per agent;
 - `min_interval_seconds` spacing between calls to one agent;
-- a log entry in `.aog/usage.jsonl`.
+- start and finish events in the machine-wide ledger `~/.aog/usage.jsonl`
+  (or `$AOG_HOME`).
 
 ## Solo routing
 

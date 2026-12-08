@@ -23,6 +23,7 @@ interface MockAgentManager {
   isAvailable(a: AgentId): boolean;
   getConfig(): AogConfig | null;
   binaryFor(a: AgentId): string;
+  geminiQuota: ReturnType<typeof vi.fn>;
   spawn: ReturnType<typeof vi.fn>;
 }
 
@@ -43,6 +44,11 @@ function makeAgentManager(opts: {
     getConfig: () =>
       ({ defaults: { mode: opts.configMode ?? "council" } } as AogConfig),
     binaryFor: (a) => (a === "gemini" ? "agy" : a),
+    geminiQuota: vi.fn().mockResolvedValue({
+      ok: true,
+      gemini: [{ id: "gemini-5h", window: "5h", remaining_fraction: 0.9, reset_time: "2026-12-09T04:00:00Z" }],
+      exhausted: null,
+    }),
     spawn: vi.fn().mockResolvedValue({
       taskId: "abc",
       agent: "gemini",
@@ -171,6 +177,49 @@ describe("aog_research council/solo dispatch", () => {
     expect(result.status).toBe("failed");
     expect(String(result.error)).toMatch(/^agy is not signed in/);
     expect(existsSync(join(scratch, "research", "signed-out-question.md"))).toBe(false);
+  });
+
+  it("R3d: agy preflight (agy usage) fails → one-line reason, no model call", async () => {
+    const am = makeAgentManager({});
+    am.geminiQuota.mockResolvedValueOnce({ ok: false, error: "agy is not signed in: run `agy` once in a terminal to sign in. (Not signed in.)" });
+    const result = await handleResearch(
+      { question: "x?", mode: "solo" },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      am as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      noopWorktree as any
+    );
+    expect(am.spawn).not.toHaveBeenCalled();
+    expect(result.status).toBe("failed");
+    expect(String(result.error)).toMatch(/^agy is not signed in/);
+  });
+
+  it("R3e: Gemini quota at 0% → refused before calling", async () => {
+    const am = makeAgentManager({});
+    const bucket = { id: "gemini-5h", window: "5h", remaining_fraction: 0, reset_time: "2026-12-09T04:00:00Z" };
+    am.geminiQuota.mockResolvedValueOnce({ ok: true, gemini: [bucket], exhausted: bucket });
+    const result = await handleResearch(
+      { question: "x?", mode: "solo" },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      am as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      noopWorktree as any
+    );
+    expect(am.spawn).not.toHaveBeenCalled();
+    expect(String(result.error)).toBe("agy quota exhausted: Gemini 5h limit at 0%, resets 2026-12-09T04:00:00Z. Not called.");
+  });
+
+  it("R3f: preflight runs only for the gemini seat", async () => {
+    const am = makeAgentManager({});
+    await handleResearch(
+      { question: "x?", mode: "solo", agent: "codex" },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      am as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      noopWorktree as any
+    );
+    expect(am.geminiQuota).not.toHaveBeenCalled();
+    expect(am.spawn.mock.calls[0][0]).toBe("codex");
   });
 
   it("R3c: default config (no mode) runs solo, not council", async () => {

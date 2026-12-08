@@ -237,7 +237,7 @@ export interface SpawnOptions {
   allowPermissionBypass?: boolean;
   scopedFiles?: string[];
   readOnlyContext?: string[];
-  // What the call is for, recorded in .aog/usage.jsonl (e.g. "consult").
+  // What the call is for, recorded as `tool` in the usage ledger (e.g. "consult").
   purpose?: string;
 }
 

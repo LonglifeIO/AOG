@@ -182,6 +182,55 @@ export function parseAgyOutput(
   };
 }
 
+export interface AgyQuotaBucket {
+  id: string;
+  window: string;
+  remaining_fraction: number;
+  reset_time: string | null;
+}
+
+export type AgyQuota =
+  | { ok: true; gemini: AgyQuotaBucket[]; exhausted: AgyQuotaBucket | null }
+  | { ok: false; error: string };
+
+/**
+ * Parse `agy usage --json`. Only the "Gemini Models" group matters: the
+ * gemini seat never uses the Claude/GPT group.
+ */
+export function parseAgyUsage(stdout: string, exitCode = 0, stderr = ""): AgyQuota {
+  const env = extractEnvelope(stdout) as (AgyEnvelope & { command?: { data?: { groups?: unknown } } }) | null;
+  if (!env || exitCode !== 0 || (env.status && env.status !== "SUCCESS")) {
+    const detail = errorText(env?.error) || stderr.trim() || stdout.trim() || `exit code ${exitCode}`;
+    return { ok: false, error: classifyAgyError(detail, env?.status ?? `exit ${exitCode}`) };
+  }
+  const groups = Array.isArray(env.command?.data?.groups) ? (env.command!.data!.groups as Array<Record<string, unknown>>) : [];
+  const group = groups.find((g) => typeof g.name === "string" && /^gemini/i.test(g.name));
+  if (!group || !Array.isArray(group.buckets)) {
+    return { ok: false, error: "agy usage: no Gemini quota group in the output (format changed?)" };
+  }
+  const gemini: AgyQuotaBucket[] = (group.buckets as Array<Record<string, unknown>>).map((b) => ({
+    id: String(b.id ?? ""),
+    window: String(b.window ?? ""),
+    remaining_fraction: typeof b.remaining_fraction === "number" ? b.remaining_fraction : NaN,
+    reset_time: typeof b.reset_time === "string" ? b.reset_time : null,
+  }));
+  const exhausted = gemini.find((b) => Number.isFinite(b.remaining_fraction) && b.remaining_fraction <= 0) ?? null;
+  return { ok: true, gemini, exhausted };
+}
+
+export function formatAgyQuota(q: AgyQuota): string {
+  if (!q.ok) return q.error;
+  return (
+    "gemini quota (agy): " +
+    q.gemini
+      .map((b) => {
+        const pct = Number.isFinite(b.remaining_fraction) ? `${(b.remaining_fraction * 100).toFixed(1)}% left` : "unknown";
+        return `${b.window || b.id} ${pct}${b.reset_time ? ` (resets ${b.reset_time})` : ""}`;
+      })
+      .join(", ")
+  );
+}
+
 export class AgySpawner implements AgentSpawner {
   readonly name = "gemini" as const;
   readonly binary = "agy";
@@ -192,6 +241,18 @@ export class AgySpawner implements AgentSpawner {
 
   async getVersion(): Promise<string | null> {
     return detectCli(this.binary);
+  }
+
+  /** `agy usage --json`: sign-in and Gemini quota check. No model call. */
+  async quota(timeoutMs = 15_000): Promise<AgyQuota> {
+    try {
+      const r = await runCli(this.binary, ["usage", "--json"], { timeout: timeoutMs, reject: false, extraEnv: { NO_COLOR: "1" } });
+      const run = r as unknown as { stdout?: unknown; stderr?: unknown; exitCode?: number; timedOut?: boolean };
+      if (run.timedOut) return { ok: false, error: `agy usage timed out after ${Math.round(timeoutMs / 1000)}s` };
+      return parseAgyUsage(String(run.stdout ?? ""), run.exitCode ?? 1, String(run.stderr ?? ""));
+    } catch (error) {
+      return { ok: false, error: `agy usage failed to start: ${firstLine((error as Error).message ?? String(error))}` };
+    }
   }
 
   async spawn(options: SpawnOptions): Promise<AgentResult> {

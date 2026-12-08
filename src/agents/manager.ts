@@ -5,10 +5,10 @@ import type { AgentSpawner, AgentId, AgentResult, SpawnOptions, AogConfig } from
 import { ClaudeSpawner } from "./claude.js";
 import { CodexSpawner } from "./codex.js";
 import { GeminiSpawner } from "./gemini.js";
-import { AgySpawner } from "./agy.js";
+import { AgySpawner, type AgyQuota } from "./agy.js";
 import { loadConfig } from "../utils/config.js";
 import { setBillingMode } from "../utils/cli.js";
-import { UsageLedger, resolveBudget } from "../utils/budget.js";
+import { UsageLedger, resolveBudget, defaultLedgerDir } from "../utils/budget.js";
 
 interface PidEntry {
   taskId: string;
@@ -27,7 +27,8 @@ export class AgentManager {
 
   constructor(private projectRoot: string) {
     this.stateDir = join(projectRoot, ".aog");
-    this.ledger = new UsageLedger(this.stateDir);
+    // One machine-wide ledger ($AOG_HOME or ~/.aog), entries tagged with this project.
+    this.ledger = new UsageLedger(defaultLedgerDir(), resolveBudget(), undefined, projectRoot);
     this.spawners.set("claude", new ClaudeSpawner());
     this.spawners.set("codex", new CodexSpawner());
     this.spawners.set("gemini", new AgySpawner());
@@ -57,6 +58,16 @@ export class AgentManager {
     if (codex instanceof CodexSpawner) {
       codex.disableMcpServers = config.agents.codex?.disable_mcp_servers !== false;
     }
+  }
+
+  /**
+   * Quota/sign-in check for the gemini seat when it runs agy
+   * (`agy usage --json`, no model call). null for other seats.
+   */
+  async geminiQuota(): Promise<AgyQuota | null> {
+    const spawner = this.spawners.get("gemini");
+    if (!(spawner instanceof AgySpawner) || !this.available.has("gemini")) return null;
+    return spawner.quota();
   }
 
   /** Name of the binary behind an agent seat (for messages). */

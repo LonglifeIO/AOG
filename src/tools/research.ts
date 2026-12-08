@@ -162,6 +162,26 @@ async function runSoloResearch(
   const unavailable = unavailableFailure(agent, agentManager);
   if (unavailable) return { taskId, mode: "solo", ...unavailable };
 
+  // Preflight for agy: `agy usage --json` (no model call) catches a
+  // signed-out CLI or an exhausted Gemini quota before spending anything.
+  if (agent === "gemini") {
+    const quota = await agentManager.geminiQuota();
+    if (quota && !quota.ok) {
+      return { taskId, mode: "solo", status: "failed", agent, error: quota.error, duration_ms: 0 };
+    }
+    if (quota?.ok && quota.exhausted) {
+      const b = quota.exhausted;
+      return {
+        taskId,
+        mode: "solo",
+        status: "failed",
+        agent,
+        error: `agy quota exhausted: Gemini ${b.window || b.id} limit at 0%${b.reset_time ? `, resets ${b.reset_time}` : ""}. Not called.`,
+        duration_ms: 0,
+      };
+    }
+  }
+
   const outputPath = args.output_path ?? `research/${slugify(question)}.md`;
   const absoluteOutput = isAbsolute(outputPath) ? outputPath : join(projectRoot, outputPath);
 
