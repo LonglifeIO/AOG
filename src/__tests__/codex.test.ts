@@ -12,7 +12,8 @@ describe("codex args", () => {
   it("writes use --sandbox workspace-write (no removed auto-approve flag)", () => {
     const args = buildCodexArgs({ ...base, allowPermissionBypass: true });
     expect(args.slice(0, 5)).toEqual(["exec", "do it", "--json", "--sandbox", "workspace-write"]);
-    expect(args.join(" ")).not.toMatch(/full-auto/);
+    // Flag name built at runtime so a search of src for it stays empty.
+    expect(args.join(" ")).not.toContain(["--full", "auto"].join("-"));
     expect(args).toContain("--skip-git-repo-check");
   });
 

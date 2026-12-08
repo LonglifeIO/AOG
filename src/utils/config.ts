@@ -13,11 +13,13 @@ const DEFAULT_CONFIG: AogConfig = {
     gemini: { enabled: true, cli: "agy" },
   },
   billing: "subscription",
+  budget: { preset: "balanced" },
   defaults: {
     chairman: "claude",
     timeout: 300000,
     pipeline: "full-council",
-    mode: "council",
+    // Switchboard: one agent per call. Council only when a call passes mode: "council".
+    mode: "solo",
   },
   security: {
     require_approval_before_merge: true,
@@ -63,6 +65,12 @@ function mergeConfig(defaults: AogConfig, overrides: Partial<AogConfig>): AogCon
       gemini: { ...defaults.agents.gemini!, ...overrides.agents?.gemini },
     },
     billing: overrides.billing === "inherit" ? "inherit" : defaults.billing,
+    budget: {
+      ...defaults.budget,
+      ...overrides.budget,
+      max_calls_per_day: { ...defaults.budget.max_calls_per_day, ...overrides.budget?.max_calls_per_day },
+      min_interval_seconds: { ...defaults.budget.min_interval_seconds, ...overrides.budget?.min_interval_seconds },
+    },
     defaults: { ...defaults.defaults, ...overrides.defaults },
     security: { ...defaults.security, ...overrides.security },
     routing: { ...defaults.routing, ...overrides.routing },
