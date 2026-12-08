@@ -1,6 +1,9 @@
 # ADR-013: Pattern A as Default — Council on Every Task
 
-## Status: Accepted (2026-05-09)
+## Status: Accepted (2026-05-09); defaults superseded by ADR-015 (2026-12-08)
+
+ADR-015 makes solo the default again (switchboard). Council and everything
+below about how it runs still apply when a call passes `mode: "council"`.
 
 Supersedes parts of ADR-012 (tool layout, default agent counts). The
 template-cleanup, hang-fix, and synthesize-fail-on-empty-research sections
