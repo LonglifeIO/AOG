@@ -1,5 +1,5 @@
-import { execa } from "execa";
 import type { AgentSpawner, AgentResult, SpawnOptions, CostInfo, SessionInfo } from "./types.js";
+import { detectCli, runCli } from "../utils/cli.js";
 
 interface ClaudeJsonOutput {
   type: string;
@@ -16,21 +16,11 @@ export class ClaudeSpawner implements AgentSpawner {
   readonly name = "claude" as const;
 
   async isAvailable(): Promise<boolean> {
-    try {
-      await execa("which", ["claude"]);
-      return true;
-    } catch {
-      return false;
-    }
+    return (await detectCli("claude")) !== null;
   }
 
   async getVersion(): Promise<string | null> {
-    try {
-      const { stdout } = await execa("claude", ["--version"]);
-      return stdout.trim();
-    } catch {
-      return null;
-    }
+    return detectCli("claude");
   }
 
   async spawn(options: SpawnOptions): Promise<AgentResult> {
@@ -38,15 +28,14 @@ export class ClaudeSpawner implements AgentSpawner {
     const args = this.buildArgs(options);
 
     try {
-      const { stdout, exitCode } = await execa("claude", args, {
+      const { stdout, exitCode } = await runCli("claude", args, {
         cwd: options.cwd,
         timeout: options.timeout ?? 300_000,
-        env: { ...process.env, NO_COLOR: "1" },
-        stdin: "ignore",
+        extraEnv: { NO_COLOR: "1" },
       });
       const duration_ms = Date.now() - startTime;
 
-      return this.parseOutput(stdout, options, duration_ms, exitCode ?? 0);
+      return this.parseOutput(String(stdout ?? ""), options, duration_ms, exitCode ?? 0);
     } catch (error: unknown) {
       const duration_ms = Date.now() - startTime;
       const err = error as { timedOut?: boolean; stderr?: string };

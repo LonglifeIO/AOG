@@ -5,7 +5,9 @@ import type { AgentSpawner, AgentId, AgentResult, SpawnOptions, AogConfig } from
 import { ClaudeSpawner } from "./claude.js";
 import { CodexSpawner } from "./codex.js";
 import { GeminiSpawner } from "./gemini.js";
+import { AgySpawner } from "./agy.js";
 import { loadConfig } from "../utils/config.js";
+import { setBillingMode } from "../utils/cli.js";
 
 interface PidEntry {
   taskId: string;
@@ -25,27 +27,52 @@ export class AgentManager {
     this.stateDir = join(projectRoot, ".aog");
     this.spawners.set("claude", new ClaudeSpawner());
     this.spawners.set("codex", new CodexSpawner());
-    this.spawners.set("gemini", new GeminiSpawner());
+    this.spawners.set("gemini", new AgySpawner());
   }
 
   async initialize(): Promise<void> {
     await mkdir(this.stateDir, { recursive: true });
     this.config = await loadConfig(this.projectRoot);
+    this.applyConfig(this.config);
     await this.detectAvailableCLIs();
     await this.cleanupOrphanedProcesses();
+  }
+
+  /**
+   * Apply config that decides which binaries run and how. Called after
+   * loadConfig — the constructor runs before config is known.
+   */
+  applyConfig(config: AogConfig): void {
+    setBillingMode(config.billing);
+    // The "gemini" seat: agy (default) or the legacy Gemini CLI.
+    this.spawners.set(
+      "gemini",
+      config.agents.gemini?.cli === "gemini" ? new GeminiSpawner() : new AgySpawner()
+    );
+    const codex = this.spawners.get("codex");
+    if (codex instanceof CodexSpawner) {
+      codex.disableMcpServers = config.agents.codex?.disable_mcp_servers !== false;
+    }
+  }
+
+  /** Name of the binary behind an agent seat (for messages). */
+  binaryFor(agent: AgentId): string {
+    const spawner = this.spawners.get(agent);
+    if (spawner instanceof AgySpawner) return "agy";
+    return agent;
   }
 
   async detectAvailableCLIs(): Promise<Map<AgentId, string | null>> {
     const results = new Map<AgentId, string | null>();
 
-    for (const [id, spawner] of this.spawners) {
-      if (await spawner.isAvailable()) {
-        this.available.add(id);
-        const version = await spawner.getVersion();
-        results.set(id, version);
-      } else {
-        results.set(id, null);
-      }
+    // One `--version` probe per CLI, in parallel (each has its own timeout).
+    const entries = await Promise.all(
+      Array.from(this.spawners).map(async ([id, spawner]) => [id, await spawner.getVersion()] as const)
+    );
+    this.available.clear();
+    for (const [id, version] of entries) {
+      if (version !== null) this.available.add(id);
+      results.set(id, version);
     }
 
     return results;

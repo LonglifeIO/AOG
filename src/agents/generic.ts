@@ -1,5 +1,5 @@
-import { execa } from "execa";
 import type { AgentSpawner, AgentId, AgentResult, SpawnOptions, CostInfo } from "./types.js";
+import { runCli } from "../utils/cli.js";
 
 /**
  * Config-driven CLI agent definition.
@@ -32,8 +32,8 @@ export class GenericCLIAgent implements AgentSpawner {
   async isAvailable(): Promise<boolean> {
     try {
       const [cmd, ...args] = this.config.detect.split(" ");
-      await execa(cmd, args);
-      return true;
+      const { exitCode } = await runCli(cmd, args, { timeout: 8000, reject: false });
+      return exitCode === 0;
     } catch {
       return false;
     }
@@ -42,8 +42,8 @@ export class GenericCLIAgent implements AgentSpawner {
   async getVersion(): Promise<string | null> {
     try {
       const [cmd, ...args] = this.config.detect.split(" ");
-      const { stdout } = await execa(cmd, args);
-      return stdout.trim();
+      const { stdout } = await runCli(cmd, args, { timeout: 8000 });
+      return String(stdout ?? "").trim();
     } catch {
       return null;
     }
@@ -54,12 +54,12 @@ export class GenericCLIAgent implements AgentSpawner {
     const args = this.buildArgs(options);
 
     try {
-      const { stdout, exitCode } = await execa(this.config.command, args, {
+      const { stdout: rawStdout, exitCode } = await runCli(this.config.command, args, {
         cwd: options.cwd,
         timeout: options.timeout ?? this.config.timeout_seconds * 1000,
-        env: { ...process.env, NO_COLOR: "1" },
-        stdin: "ignore",
+        extraEnv: { NO_COLOR: "1" },
       });
+      const stdout = String(rawStdout ?? "");
 
       const duration_ms = Date.now() - startTime;
 
@@ -111,7 +111,7 @@ export class GenericCLIAgent implements AgentSpawner {
         .replace("{prompt}", options.prompt)
         .replace("{cwd}", options.cwd)
         .replace("{maxTurns}", String(options.maxTurns ?? 20))
-        .replace("{model}", options.model ?? "default")
+        .replace("{model}", options.model ?? "")
         .replace("{maxBudgetUsd}", String(options.maxBudgetUsd ?? 5))
     );
   }
@@ -134,7 +134,7 @@ export const DEFAULT_AGENT_CONFIGS: Record<string, AgentConfig> = {
     id: "codex",
     command: "codex",
     detect: "codex --version",
-    headless: ["exec", "{prompt}", "--full-auto", "--json", "--cd", "{cwd}"],
+    headless: ["exec", "{prompt}", "--sandbox", "workspace-write", "--json", "--cd", "{cwd}", "--skip-git-repo-check"],
     output_format: "jsonl",
     output_parser: "codex",
     strengths: ["implementation", "generation", "testing", "speed"],
@@ -143,11 +143,13 @@ export const DEFAULT_AGENT_CONFIGS: Record<string, AgentConfig> = {
   },
   gemini: {
     id: "gemini",
-    command: "gemini",
-    detect: "gemini --version",
-    headless: ["-p", "{prompt}", "--output-format", "json", "--yolo"],
+    // The gemini seat runs the Antigravity CLI (agy); legacy Gemini CLI
+    // lives in gemini.ts.
+    command: "agy",
+    detect: "agy --version",
+    headless: ["-p", "{prompt}", "--output-format", "json", "--print-timeout", "165s"],
     output_format: "json",
-    output_parser: "gemini",
+    output_parser: "agy",
     strengths: ["research", "analysis", "large-context", "documentation", "security-review"],
     instruction_file: ".gemini/GEMINI.md",
     timeout_seconds: 180,

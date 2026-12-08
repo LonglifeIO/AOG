@@ -1,6 +1,6 @@
 import { writeFile, mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
-import { execa } from "execa";
+import { runShell } from "../utils/cli.js";
 import type { AgentManager } from "../agents/manager.js";
 import type { WorktreeManager } from "../worktree/manager.js";
 import type {
@@ -194,11 +194,14 @@ export class PipelineEngine {
       if (impl.status !== "completed" || !impl.worktreePath) continue;
 
       try {
-        const { stdout, stderr, exitCode } = await execa("sh", ["-c", command], {
+        const run = await runShell(command, {
           cwd: impl.worktreePath,
           timeout: (stage.timeout ?? 120) * 1000,
           reject: false,
         });
+        const stdout = String(run.stdout ?? "");
+        const stderr = String(run.stderr ?? "");
+        const exitCode = run.exitCode;
 
         impl.testResults = {
           passed: exitCode === 0,
@@ -254,7 +257,7 @@ export class PipelineEngine {
 
     // If the stage has a shell command, run it
     if (stage.command) {
-      await execa("sh", ["-c", stage.command], {
+      await runShell(stage.command, {
         cwd: process.cwd(),
         timeout: (stage.timeout ?? 120) * 1000,
       });
