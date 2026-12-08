@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentId, AgentResult, AogConfig } from "../agents/types.js";
@@ -22,6 +22,7 @@ interface MockAgentManager {
   getAvailableAgents(): AgentId[];
   isAvailable(a: AgentId): boolean;
   getConfig(): AogConfig | null;
+  binaryFor(a: AgentId): string;
   spawn: ReturnType<typeof vi.fn>;
 }
 
@@ -41,13 +42,14 @@ function makeAgentManager(opts: {
     isAvailable: (a) => set.has(a),
     getConfig: () =>
       ({ defaults: { mode: opts.configMode ?? "council" } } as AogConfig),
+    binaryFor: (a) => (a === "gemini" ? "agy" : a),
     spawn: vi.fn().mockResolvedValue({
       taskId: "abc",
       agent: "gemini",
       model: "any",
       status: "completed",
       duration_ms: 800,
-      result: "ok",
+      result: "Node 26 is the active LTS [1].\n\n## Sources\n1. https://nodejs.org/en/about/previous-releases\n\nSUMMARY:\nline one\nline two\nline three\nline four\nline five",
       cost: { usd: null, tokens_in: null, tokens_out: null },
       changes: null,
       tests: null,
@@ -113,10 +115,10 @@ describe("aog_research council/solo dispatch", () => {
     expect(result.chairman).toBe("claude");
   });
 
-  it("R2: solo defaults to Gemini when available", async () => {
+  it("R2: solo defaults to Gemini (agy), read-only; AOG writes the file with sources", async () => {
     const am = makeAgentManager({});
-    await handleResearch(
-      { question: "x?", mode: "solo" },
+    const result = await handleResearch(
+      { question: "Which Node line is LTS?", mode: "solo" },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       am as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -125,19 +127,64 @@ describe("aog_research council/solo dispatch", () => {
     expect(mockRun).not.toHaveBeenCalled();
     expect(am.spawn).toHaveBeenCalledOnce();
     expect(am.spawn.mock.calls[0][0]).toBe("gemini");
+    expect(am.spawn.mock.calls[0][1]).toMatchObject({ readOnly: true, allowPermissionBypass: false, purpose: "research" });
+    expect(result.output_path).toBe("research/which-node-line-is-lts.md");
+    expect(result.summary).toEqual(["line one", "line two", "line three", "line four", "line five"]);
+    expect(result.sources).toBe(1);
+    const doc = readFileSync(join(scratch, "research", "which-node-line-is-lts.md"), "utf-8");
+    expect(doc).toContain("# Which Node line is LTS?");
+    expect(doc).toContain("Researched by gemini via agy");
+    expect(doc).toContain("https://nodejs.org/en/about/previous-releases");
+    expect(doc).not.toContain("SUMMARY:");
   });
 
-  it("R3: solo with only Claude installed → uses Claude (Gemini fallback)", async () => {
+  it("R3: solo with agy missing → fails fast with a one-line reason, no fallback, no spawn", async () => {
     const am = makeAgentManager({ available: ["claude"] });
-    await handleResearch(
+    const result = await handleResearch(
       { question: "x?", mode: "solo" },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       am as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       noopWorktree as any
     );
-    expect(am.spawn).toHaveBeenCalledOnce();
-    expect(am.spawn.mock.calls[0][0]).toBe("claude");
+    expect(am.spawn).not.toHaveBeenCalled();
+    expect(result.status).toBe("unavailable");
+    expect(String(result.error)).toMatch(/^agy not available/);
+    expect(String(result.error)).not.toContain("\n");
+  });
+
+  it("R3b: agy signed out → one-line failure, no file written", async () => {
+    const am = makeAgentManager({});
+    am.spawn.mockResolvedValueOnce({
+      taskId: "abc", agent: "gemini", model: "default", status: "failed", duration_ms: 400,
+      result: "agy is not signed in: run `agy` once in a terminal to sign in. (Not signed in.)",
+      cost: { usd: null, tokens_in: null, tokens_out: null }, changes: null, tests: null,
+      session: { id: "x", resumable: false },
+    } satisfies AgentResult);
+    const result = await handleResearch(
+      { question: "signed out question", mode: "solo" },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      am as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      noopWorktree as any
+    );
+    expect(result.status).toBe("failed");
+    expect(String(result.error)).toMatch(/^agy is not signed in/);
+    expect(existsSync(join(scratch, "research", "signed-out-question.md"))).toBe(false);
+  });
+
+  it("R3c: default config (no mode) runs solo, not council", async () => {
+    const am = makeAgentManager({});
+    am.getConfig = () => null;
+    const result = await handleResearch(
+      { question: "default mode?" },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      am as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      noopWorktree as any
+    );
+    expect(mockRun).not.toHaveBeenCalled();
+    expect(result.mode).toBe("solo");
   });
 
   it("R4: council with only Codex installed → falls back to solo with Codex + notice", async () => {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { BillingMode } from "../utils/cli.js";
+import type { BudgetConfig } from "../utils/budget.js";
 
 // Agent identifiers
 export const AgentId = z.enum(["claude", "codex", "gemini"]);
@@ -87,7 +88,8 @@ export interface AgentResult {
   taskId: string;
   agent: AgentId;
   model: string;
-  status: "completed" | "failed" | "timeout" | "cancelled";
+  // over_budget: refused by the daily cap before any CLI was spawned.
+  status: "completed" | "failed" | "timeout" | "cancelled" | "over_budget";
   duration_ms: number;
   result: string;
   cost: CostInfo;
@@ -96,6 +98,8 @@ export interface AgentResult {
   session: SessionInfo;
   // Non-fatal notes from the run (e.g. stderr notices, side effects).
   warnings?: string[];
+  // True when AOG refused the call before spawning any CLI.
+  notSpawned?: boolean;
 }
 
 // Review output from cross-review
@@ -233,6 +237,8 @@ export interface SpawnOptions {
   allowPermissionBypass?: boolean;
   scopedFiles?: string[];
   readOnlyContext?: string[];
+  // What the call is for, recorded in .aog/usage.jsonl (e.g. "consult").
+  purpose?: string;
 }
 
 // Pipeline template (loaded from YAML)
@@ -292,6 +298,8 @@ export interface AogConfig {
   // "subscription" strips provider API keys from every child process so each
   // CLI bills its own sign-in; "inherit" passes the environment through.
   billing: BillingMode;
+  // Daily call caps and spacing per agent (src/utils/budget.ts).
+  budget: BudgetConfig;
   defaults: {
     chairman: AgentId;
     timeout: number;

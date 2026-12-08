@@ -8,6 +8,7 @@ import { GeminiSpawner } from "./gemini.js";
 import { AgySpawner } from "./agy.js";
 import { loadConfig } from "../utils/config.js";
 import { setBillingMode } from "../utils/cli.js";
+import { UsageLedger, resolveBudget } from "../utils/budget.js";
 
 interface PidEntry {
   taskId: string;
@@ -22,9 +23,11 @@ export class AgentManager {
   private pids: Map<number, PidEntry> = new Map();
   private stateDir: string;
   private config: AogConfig | null = null;
+  readonly ledger: UsageLedger;
 
   constructor(private projectRoot: string) {
     this.stateDir = join(projectRoot, ".aog");
+    this.ledger = new UsageLedger(this.stateDir);
     this.spawners.set("claude", new ClaudeSpawner());
     this.spawners.set("codex", new CodexSpawner());
     this.spawners.set("gemini", new AgySpawner());
@@ -44,6 +47,7 @@ export class AgentManager {
    */
   applyConfig(config: AogConfig): void {
     setBillingMode(config.billing);
+    this.ledger.setBudget(resolveBudget(config.budget));
     // The "gemini" seat: agy (default) or the legacy Gemini CLI.
     this.spawners.set(
       "gemini",
@@ -104,7 +108,12 @@ export class AgentManager {
       allowPermissionBypass: options.allowPermissionBypass ?? this.config?.security.allow_permission_bypass ?? true,
     };
 
-    return await spawner.spawn(spawnOptions);
+    // Every call goes through the ledger: daily cap, spacing, usage log.
+    return this.ledger.run(
+      agent,
+      { binary: this.binaryFor(agent), purpose: options.purpose ?? "task", options: spawnOptions },
+      () => spawner.spawn(spawnOptions)
+    );
   }
 
   async spawnParallel(

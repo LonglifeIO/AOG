@@ -209,6 +209,7 @@ export class AgySpawner implements AgentSpawner {
         changes: null,
         tests: null,
         session: { id: options.taskId, resumable: false },
+        notSpawned: true,
       };
     }
 

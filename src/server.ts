@@ -10,6 +10,9 @@ import { handleCancel } from "./tools/cancel.js";
 import { handleBuild } from "./tools/build.js";
 import { handleSynthesize } from "./tools/synthesize.js";
 import { handleResearch } from "./tools/research.js";
+import { handleConsult } from "./tools/consult.js";
+import { handleImage } from "./tools/image.js";
+import { handleUsage } from "./tools/usage.js";
 import { noticeOnce } from "./utils/notices.js";
 import type { AgentId } from "./agents/types.js";
 
@@ -36,7 +39,7 @@ export async function forwardDeprecatedCouncil(
 ): Promise<Record<string, unknown>> {
   noticeOnce(
     "deprecation-aog-council",
-    `[aog] "aog_council" is deprecated; use "aog_build" (council is the default). Forwarding now. Removed in v2.1.0.`
+    `[aog] "aog_council" is deprecated; use "aog_build" with mode: "council". Forwarding now. Removed in v2.1.0.`
   );
   return handleBuild(
     {
@@ -70,7 +73,7 @@ const BuildSchema = {
 
   mode: COUNCIL_MODE
     .optional()
-    .describe("council (default) = all available CLIs in parallel + chairman synthesis. solo = single agent."),
+    .describe("solo (default) = one agent (claude unless `agent` is set). council = every available CLI in parallel + chairman synthesis."),
 
   // Council params
   agents: z
@@ -93,7 +96,7 @@ const BuildSchema = {
   task_type: z
     .enum(["IMPLEMENT", "REFACTOR", "REVIEW", "RESEARCH", "MIGRATE", "GENERATE", "DEBUG", "ANALYZE"])
     .optional()
-    .describe("Routing key for solo mode. Defaults to IMPLEMENT. Ignored in council mode."),
+    .describe("Recorded for solo mode (all task types go to claude unless `agent` is set). Ignored in council mode."),
 
   // Shared
   use_worktree: z.boolean().optional().describe("Worktree isolation in solo mode (council always uses worktrees)."),
@@ -115,7 +118,7 @@ const ResearchSchema = {
 
   agent: AGENT_ID
     .optional()
-    .describe("Solo-mode default: gemini (1M context) → claude. Ignored in council mode."),
+    .describe("Solo-mode agent. Default: gemini via agy (web-grounded). No fallback. Ignored in council mode."),
 
   output_path: z.string().optional().describe("Default: research/{slug}.md"),
   scope_paths: z.array(z.string()).optional(),
@@ -150,6 +153,21 @@ const SynthesizeSchema = {
   max_budget_usd: z.number().min(0).max(50).optional(),
   timeout: z.number().int().min(10000).max(1800000).optional(),
 };
+
+const ConsultSchema = {
+  question: z.string().describe("What you want a second opinion on"),
+  context_file: z.string().optional().describe("Optional file to include as context (path relative to the project root)"),
+  agent: AGENT_ID.optional().describe("Default: codex. Read-only, one call."),
+  timeout: z.number().int().min(10000).max(1800000).optional(),
+};
+
+const ImageSchema = {
+  prompt: z.string().describe("What the image should show"),
+  out_path: z.string().describe("Where to save it (relative to the project root), e.g. assets/hero.png"),
+  timeout: z.number().int().min(10000).max(1800000).optional(),
+};
+
+const UsageSchema = {};
 
 const PipelineSchema = {
   template: z.string().describe("Pipeline template name (e.g., 'full-council', 'quick-fix', 'research-synthesis')"),
@@ -210,13 +228,12 @@ export async function createServer(): Promise<AogServer> {
 
   const server = new McpServer({ name: "aog", version: VERSION }, { capabilities: { tools: {} } });
 
-  // === Primary tools (council by default) ===
+  // === Primary tools (solo by default; council is opt-in per call) ===
 
   server.tool(
     "aog_build",
-    "Implement / fix / refactor a task. Council on every call by default — every available CLI works the task " +
-    "in parallel git worktrees, cross-reviews anonymized diffs, and a chairman (Claude default) synthesizes. " +
-    "Pass mode: 'solo' for single-agent routing-by-strength.",
+    "Implement / fix / refactor a task with one agent (claude by default; solo is the default mode). " +
+    "Pass mode: 'council' to run every available CLI in parallel worktrees with cross-review and chairman synthesis.",
     BuildSchema,
     async (args, extra) => {
       const progress = createProgressReporter("build", extra);
@@ -227,8 +244,9 @@ export async function createServer(): Promise<AogServer> {
 
   server.tool(
     "aog_research",
-    "Investigate a question and write structured findings. Council by default: every CLI researches " +
-    "in parallel, cross-reviews, chairman merges to one research/{slug}.md. Pass mode: 'solo' for a single agent.",
+    "One web-grounded research run (gemini via agy by default, read-only). AOG writes research/{slug}.md " +
+    "with sources and returns the path plus a 5-line summary. Use only when the answer needs current sources. " +
+    "Pass mode: 'council' for the multi-agent council path.",
     ResearchSchema,
     async (args, extra) => {
       const progress = createProgressReporter("research", extra);
@@ -239,12 +257,48 @@ export async function createServer(): Promise<AogServer> {
 
   server.tool(
     "aog_synthesize",
-    "Turn research into an implementation plan. Council by default. Pass then_build: true to chain " +
-    "automatically into aog_build after the plan is written, inheriting mode/agents/chairman.",
+    "Turn research into an implementation plan (claude, solo by default; mode: 'council' for the council). " +
+    "Pass then_build: true to chain into aog_build after the plan is written, inheriting mode/agents/chairman.",
     SynthesizeSchema,
     async (args, extra) => {
       const progress = createProgressReporter("synthesize", extra);
       const result = await handleSynthesize(args, agentManager, worktreeManager, progress);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
+    }
+  );
+
+  // === Switchboard hand-offs (one agent call each, budgeted) ===
+
+  server.tool(
+    "aog_consult",
+    "One read-only second opinion from another model (codex by default). One call; returns the answer plus a " +
+    "3-line summary. Use for high-stakes or irreversible changes, or when the user asks. Counts against the daily budget.",
+    ConsultSchema,
+    async (args, extra) => {
+      const progress = createProgressReporter("consult", extra);
+      const result = await handleConsult(args, agentManager, progress);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
+    }
+  );
+
+  server.tool(
+    "aog_image",
+    "Generate one image with Codex's built-in image tool and save it to out_path. Returns the path. " +
+    "Counts against the daily codex budget.",
+    ImageSchema,
+    async (args, extra) => {
+      const progress = createProgressReporter("image", extra);
+      const result = await handleImage(args, agentManager, progress);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
+    }
+  );
+
+  server.tool(
+    "aog_usage",
+    "Today's AOG calls per agent against the daily caps (no agent is called).",
+    UsageSchema,
+    async () => {
+      const result = await handleUsage(agentManager);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     }
   );
@@ -285,7 +339,7 @@ export async function createServer(): Promise<AogServer> {
 
   server.tool(
     "aog_council",
-    "[DEPRECATED — use aog_build (council is the default)] Forwards to aog_build with mode='council'. Removed in v2.1.0.",
+    "[DEPRECATED — use aog_build with mode: 'council'] Forwards to aog_build with mode='council'. Removed in v2.1.0.",
     DeprecatedCouncilSchema,
     async (args, extra) => {
       const progress = createProgressReporter("council", extra);
