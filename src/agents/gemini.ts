@@ -1,5 +1,5 @@
-import { execa } from "execa";
 import type { AgentSpawner, AgentResult, SpawnOptions, CostInfo } from "./types.js";
+import { detectCli, runCli } from "../utils/cli.js";
 
 interface GeminiJsonOutput {
   response: string;
@@ -17,21 +17,11 @@ export class GeminiSpawner implements AgentSpawner {
   readonly name = "gemini" as const;
 
   async isAvailable(): Promise<boolean> {
-    try {
-      await execa("which", ["gemini"]);
-      return true;
-    } catch {
-      return false;
-    }
+    return (await detectCli("gemini")) !== null;
   }
 
   async getVersion(): Promise<string | null> {
-    try {
-      const { stdout } = await execa("gemini", ["--version"]);
-      return stdout.trim();
-    } catch {
-      return null;
-    }
+    return detectCli("gemini");
   }
 
   async spawn(options: SpawnOptions): Promise<AgentResult> {
@@ -39,15 +29,14 @@ export class GeminiSpawner implements AgentSpawner {
     const args = this.buildArgs(options);
 
     try {
-      const { stdout, exitCode } = await execa("gemini", args, {
+      const { stdout, exitCode } = await runCli("gemini", args, {
         cwd: options.cwd,
         timeout: options.timeout ?? 300_000,
-        env: { ...process.env, NO_COLOR: "1" },
-        stdin: "ignore",
+        extraEnv: { NO_COLOR: "1" },
       });
       const duration_ms = Date.now() - startTime;
 
-      return this.parseOutput(stdout, options, duration_ms, exitCode ?? 0);
+      return this.parseOutput(String(stdout ?? ""), options, duration_ms, exitCode ?? 0);
     } catch (error: unknown) {
       const duration_ms = Date.now() - startTime;
       const err = error as { timedOut?: boolean; stderr?: string };
@@ -98,7 +87,7 @@ export class GeminiSpawner implements AgentSpawner {
       return {
         taskId: options.taskId,
         agent: "gemini",
-        model: options.model ?? "gemini-2.5-pro",
+        model: options.model ?? "default",
         status: exitCode === 0 ? "completed" : "failed",
         duration_ms,
         result: output.response ?? "",
@@ -111,7 +100,7 @@ export class GeminiSpawner implements AgentSpawner {
       return {
         taskId: options.taskId,
         agent: "gemini",
-        model: options.model ?? "gemini-2.5-pro",
+        model: options.model ?? "default",
         status: exitCode === 0 ? "completed" : "failed",
         duration_ms,
         result: stdout,
@@ -154,7 +143,7 @@ export class GeminiSpawner implements AgentSpawner {
     return {
       taskId: options.taskId,
       agent: "gemini",
-      model: options.model ?? "gemini-2.5-pro",
+      model: options.model ?? "default",
       status,
       duration_ms,
       result: message,

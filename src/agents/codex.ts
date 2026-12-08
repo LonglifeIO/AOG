@@ -1,59 +1,194 @@
-import { execa } from "execa";
 import type { AgentSpawner, AgentResult, SpawnOptions, CostInfo, SessionInfo } from "./types.js";
+import { detectCli, runCli } from "../utils/cli.js";
 
 interface CodexTurnEvent {
   type: string;
   usage?: { input_tokens: number; output_tokens: number; cached_input_tokens?: number };
-  message?: { content: Array<{ type: string; text?: string }> };
+  message?: string | { content: Array<{ type: string; text?: string }> };
   item?: { id?: string; type?: string; text?: string };
+  error?: { message?: string };
   thread_id?: string;
   threadId?: string;
 }
 
-export class CodexSpawner implements AgentSpawner {
-  readonly name = "codex" as const;
+export interface CodexArgsOptions {
+  /** MCP server names to turn off for this call (-c mcp_servers.<name>.enabled=false). */
+  disableMcpServers?: string[];
+}
 
-  async isAvailable(): Promise<boolean> {
-    try {
-      await execa("which", ["codex"]);
-      return true;
-    } catch {
-      return false;
+// Names that are safe as a bare TOML dotted-key segment.
+const SAFE_KEY = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * Build `codex exec` arguments. The old auto-approve flag no longer exists (codex
+ * 0.16x); writes use `--sandbox workspace-write`, read-only calls use
+ * `--sandbox read-only`.
+ */
+export function buildCodexArgs(options: SpawnOptions, extra: CodexArgsOptions = {}): string[] {
+  const args: string[] = [
+    "exec",
+    options.prompt,
+    "--json",
+    "--sandbox",
+    options.readOnly ? "read-only" : "workspace-write",
+    "--cd",
+    options.cwd,
+    "--skip-git-repo-check",
+  ];
+
+  for (const name of extra.disableMcpServers ?? []) {
+    if (SAFE_KEY.test(name)) {
+      args.push("-c", `mcp_servers.${name}.enabled=false`);
     }
   }
 
-  async getVersion(): Promise<string | null> {
+  if (options.model) {
+    args.push("-m", options.model);
+  }
+
+  return args;
+}
+
+/** Parse names from `codex mcp list --json`. Reads only `name`. */
+export function parseMcpServerNames(stdout: string): string[] {
+  try {
+    const parsed = JSON.parse(stdout);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((s) => s && typeof s.name === "string" && s.enabled !== false)
+      .map((s) => s.name as string);
+  } catch {
+    return [];
+  }
+}
+
+export interface ParsedCodex {
+  text: string;
+  threadId: string | null;
+  tokensIn: number;
+  tokensOut: number;
+  error: string | null;
+  turnCompleted: boolean;
+}
+
+/**
+ * Parse `codex exec --json` JSONL. The answer is the LAST agent_message
+ * (earlier ones are preambles like "I'm using the imagegen skill…").
+ */
+export function parseCodexEvents(stdout: string): ParsedCodex {
+  const lines = stdout.trim().split(/\r?\n/).filter(Boolean);
+  const messages: string[] = [];
+  let tokensIn = 0;
+  let tokensOut = 0;
+  let threadId: string | null = null;
+  let error: string | null = null;
+  let turnCompleted = false;
+
+  for (const line of lines) {
+    let event: CodexTurnEvent;
     try {
-      const { stdout } = await execa("codex", ["--version"]);
-      return stdout.trim();
+      event = JSON.parse(line);
     } catch {
-      return null;
+      continue;
     }
+
+    if (event.type === "turn.completed") turnCompleted = true;
+    if (event.type === "turn.completed" && event.usage) {
+      tokensIn += event.usage.input_tokens ?? 0;
+      tokensOut += event.usage.output_tokens ?? 0;
+    }
+
+    if (event.type === "item.completed") {
+      if (event.item?.type === "agent_message" && event.item.text) {
+        messages.push(event.item.text);
+      } else if (!event.item?.type && event.item?.text) {
+        messages.push(event.item.text);
+      } else if (event.message && typeof event.message === "object") {
+        const text = event.message.content
+          .filter((b) => b.type === "text" && b.text)
+          .map((b) => b.text)
+          .join("");
+        if (text) messages.push(text);
+      }
+    }
+
+    if (event.type === "error" || event.type === "turn.failed") {
+      const msg = typeof event.message === "string" ? event.message : event.error?.message;
+      if (msg) error = msg;
+    }
+
+    if (event.thread_id || event.threadId) {
+      threadId = event.thread_id ?? event.threadId ?? null;
+    }
+  }
+
+  return {
+    text: messages.length ? messages[messages.length - 1] : "",
+    threadId,
+    tokensIn,
+    tokensOut,
+    error,
+    turnCompleted,
+  };
+}
+
+function firstLine(text: string, max = 200): string {
+  const line = text.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? "";
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+export class CodexSpawner implements AgentSpawner {
+  readonly name = "codex" as const;
+  private mcpNames: Promise<string[]> | null = null;
+
+  /** Set from config (agents.codex.disable_mcp_servers, default true). */
+  disableMcpServers = true;
+
+  async isAvailable(): Promise<boolean> {
+    return (await detectCli("codex")) !== null;
+  }
+
+  async getVersion(): Promise<string | null> {
+    return detectCli("codex");
+  }
+
+  /** Names of the user's configured MCP servers (local call, cached). */
+  private listMcpServers(): Promise<string[]> {
+    if (!this.mcpNames) {
+      this.mcpNames = runCli("codex", ["mcp", "list", "--json"], { timeout: 10_000, reject: false })
+        .then((r) => parseMcpServerNames(String(r.stdout ?? "")))
+        .catch(() => []);
+    }
+    return this.mcpNames;
   }
 
   async spawn(options: SpawnOptions): Promise<AgentResult> {
     const startTime = Date.now();
-    const args = this.buildArgs(options);
+    const disable = this.disableMcpServers ? await this.listMcpServers() : [];
+    const args = buildCodexArgs(options, { disableMcpServers: disable });
 
     try {
-      const { stdout, exitCode } = await execa("codex", args, {
+      const run = await runCli("codex", args, {
         cwd: options.cwd,
         timeout: options.timeout ?? 300_000,
-        env: { ...process.env, NO_COLOR: "1" },
-        stdin: "ignore",
+        reject: false,
+        extraEnv: { NO_COLOR: "1" },
       });
       const duration_ms = Date.now() - startTime;
+      const r = run as unknown as { stdout?: unknown; stderr?: unknown; exitCode?: number; timedOut?: boolean; code?: string };
 
-      return this.parseOutput(stdout, options, duration_ms, exitCode ?? 0);
-    } catch (error: unknown) {
-      const duration_ms = Date.now() - startTime;
-      const err = error as { timedOut?: boolean; stderr?: string };
-
-      if (err.timedOut) {
+      if (r.timedOut) {
         return this.errorResult(options, duration_ms, "timeout", "Agent timed out");
       }
+      if (r.code === "ENOENT") {
+        return this.errorResult(options, duration_ms, "failed", "codex not found on PATH.");
+      }
 
-      return this.errorResult(options, duration_ms, "failed", err.stderr ?? "Unknown error");
+      return this.parseOutput(String(r.stdout ?? ""), String(r.stderr ?? ""), options, duration_ms, r.exitCode ?? 1);
+    } catch (error: unknown) {
+      const duration_ms = Date.now() - startTime;
+      const err = error as { stderr?: string; message?: string };
+      return this.errorResult(options, duration_ms, "failed", firstLine(err.stderr ?? err.message ?? "Unknown error"));
     }
   }
 
@@ -64,87 +199,40 @@ export class CodexSpawner implements AgentSpawner {
     });
   }
 
-  private buildArgs(options: SpawnOptions): string[] {
-    const args: string[] = ["exec", options.prompt, "--json"];
-
-    if (!options.readOnly) {
-      if (options.allowPermissionBypass) {
-        args.push("--full-auto");
-      } else {
-        args.push("--sandbox", "workspace-write");
-      }
-    } else {
-      args.push("--sandbox", "read-only");
-    }
-
-    args.push("--cd", options.cwd);
-
-    if (options.model) {
-      args.push("-m", options.model);
-    }
-
-    return args;
-  }
-
   private parseOutput(
     stdout: string,
+    stderr: string,
     options: SpawnOptions,
     duration_ms: number,
     exitCode: number
   ): AgentResult {
-    const lines = stdout.trim().split("\n").filter(Boolean);
-    let finalText = "";
-    let tokensIn = 0;
-    let tokensOut = 0;
-    let threadId: string | null = null;
-
-    for (const line of lines) {
-      try {
-        const event: CodexTurnEvent = JSON.parse(line);
-
-        if (event.type === "turn.completed" && event.usage) {
-          tokensIn += event.usage.input_tokens;
-          tokensOut += event.usage.output_tokens;
-        }
-
-        if (event.type === "item.completed") {
-          if (event.item?.text) {
-            finalText += event.item.text;
-          } else if (event.message?.content) {
-            for (const block of event.message.content) {
-              if (block.type === "text" && block.text) {
-                finalText += block.text;
-              }
-            }
-          }
-        }
-
-        if (event.thread_id || event.threadId) {
-          threadId = event.thread_id ?? event.threadId ?? null;
-        }
-      } catch {
-        finalText += line;
-      }
-    }
+    const parsed = parseCodexEvents(stdout);
 
     const cost: CostInfo = {
       usd: null,
-      tokens_in: tokensIn || null,
-      tokens_out: tokensOut || null,
+      tokens_in: parsed.tokensIn || null,
+      tokens_out: parsed.tokensOut || null,
     };
 
     const session: SessionInfo = {
-      id: threadId ?? options.taskId,
-      resumable: threadId !== null,
+      id: parsed.threadId ?? options.taskId,
+      resumable: parsed.threadId !== null,
     };
+
+    // A transient `error` event (e.g. reconnecting) followed by a completed
+    // turn is not a failure.
+    const failed = exitCode !== 0 || (parsed.error !== null && !parsed.turnCompleted);
+    const result = failed
+      ? `codex failed: ${firstLine(parsed.error ?? (stderr || parsed.text || `exit code ${exitCode}`))}`
+      : parsed.text;
 
     return {
       taskId: options.taskId,
       agent: "codex",
-      model: options.model ?? "gpt-5.4",
-      status: exitCode === 0 ? "completed" : "failed",
+      model: options.model ?? "default",
+      status: failed ? "failed" : "completed",
       duration_ms,
-      result: finalText,
+      result,
       cost,
       changes: null,
       tests: null,
@@ -161,7 +249,7 @@ export class CodexSpawner implements AgentSpawner {
     return {
       taskId: options.taskId,
       agent: "codex",
-      model: options.model ?? "gpt-5.4",
+      model: options.model ?? "default",
       status,
       duration_ms,
       result: message,

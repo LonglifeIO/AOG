@@ -12,20 +12,23 @@ import { join } from "node:path";
 // worktree-equivalent (untrusted directory). If --skip-trust is ever
 // removed or renamed, this test fails before the next release.
 //
-// To run locally: `npm run test:run -- gemini-headless.integration`
-// CI: skipped automatically when `which gemini` returns non-zero, or
-// when AOG_SKIP_GEMINI_INTEGRATION=1 is set (e.g. in offline CI).
+// Opt-in only: this makes a live, quota-consuming call to the legacy
+// Gemini CLI. Run with AOG_RUN_GEMINI_INTEGRATION=1
+//   npm run test:run -- gemini-headless.integration
+// Detection uses `gemini --version` (cross-platform; no `which`).
 
 let geminiAvailable = false;
-try {
-  execaSync("which", ["gemini"]);
-  geminiAvailable = true;
-} catch {
-  geminiAvailable = false;
+if (process.env.AOG_RUN_GEMINI_INTEGRATION === "1") {
+  try {
+    execaSync("gemini", ["--version"], { stdin: "ignore", timeout: 10_000 });
+    geminiAvailable = true;
+  } catch {
+    geminiAvailable = false;
+  }
 }
 
-const skipReason = process.env.AOG_SKIP_GEMINI_INTEGRATION === "1"
-  ? "AOG_SKIP_GEMINI_INTEGRATION=1"
+const skipReason = process.env.AOG_RUN_GEMINI_INTEGRATION !== "1"
+  ? "set AOG_RUN_GEMINI_INTEGRATION=1 to run (live call)"
   : !geminiAvailable
   ? "gemini CLI not installed"
   : null;

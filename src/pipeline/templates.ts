@@ -12,7 +12,7 @@ const BUILT_IN_TEMPLATES: Record<string, PipelineTemplate> = {
     description: "Fan-out implement, test, cross-review, synthesize, final test",
     agents: [
       { id: "claude", cli: "claude", timeout: 300, flags: ["--max-turns", "20", "--max-budget-usd", "5.00"] },
-      { id: "codex", cli: "codex", timeout: 300, flags: ["--full-auto"] },
+      { id: "codex", cli: "codex", timeout: 300, flags: ["--sandbox", "workspace-write"] },
       { id: "gemini", cli: "gemini", timeout: 300, flags: ["--yolo"] },
     ],
     stages: [
@@ -31,7 +31,7 @@ const BUILT_IN_TEMPLATES: Record<string, PipelineTemplate> = {
     description: "Analyze, fix, test, review",
     agents: [
       { id: "gemini", cli: "gemini", timeout: 120, flags: ["--yolo"] },
-      { id: "codex", cli: "codex", timeout: 180, flags: ["--full-auto"] },
+      { id: "codex", cli: "codex", timeout: 180, flags: ["--sandbox", "workspace-write"] },
       { id: "claude", cli: "claude", timeout: 120, flags: ["--max-turns", "10"] },
     ],
     stages: [
@@ -48,7 +48,7 @@ const BUILT_IN_TEMPLATES: Record<string, PipelineTemplate> = {
     description: "Plan consensus, implement stages, review (bring your own research)",
     agents: [
       { id: "claude", cli: "claude", timeout: 600, flags: ["--max-turns", "30"] },
-      { id: "codex", cli: "codex", timeout: 300, flags: ["--full-auto"] },
+      { id: "codex", cli: "codex", timeout: 300, flags: ["--sandbox", "workspace-write"] },
       { id: "gemini", cli: "gemini", timeout: 300, flags: ["--yolo"] },
     ],
     stages: [
@@ -69,7 +69,7 @@ const BUILT_IN_TEMPLATES: Record<string, PipelineTemplate> = {
     description: "Analyze deps, update, test, review",
     agents: [
       { id: "gemini", cli: "gemini", timeout: 300, flags: ["--yolo"] },
-      { id: "codex", cli: "codex", timeout: 300, flags: ["--full-auto"] },
+      { id: "codex", cli: "codex", timeout: 300, flags: ["--sandbox", "workspace-write"] },
       { id: "claude", cli: "claude", timeout: 180, flags: ["--max-turns", "15"] },
     ],
     stages: [

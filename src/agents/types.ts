@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { BillingMode } from "../utils/cli.js";
 
 // Agent identifiers
 export const AgentId = z.enum(["claude", "codex", "gemini"]);
@@ -93,6 +94,8 @@ export interface AgentResult {
   changes: CodeChanges | null;
   tests: TestResult | null;
   session: SessionInfo;
+  // Non-fatal notes from the run (e.g. stderr notices, side effects).
+  warnings?: string[];
 }
 
 // Review output from cross-review
@@ -271,9 +274,24 @@ export interface PipelineStageConfig {
 export interface AogConfig {
   agents: {
     claude?: { enabled: boolean; model?: string; maxTurns?: number; maxBudgetUsd?: number };
-    codex?: { enabled: boolean; model?: string; useNativeMcp?: boolean };
-    gemini?: { enabled: boolean; model?: string };
+    codex?: {
+      enabled: boolean;
+      model?: string;
+      useNativeMcp?: boolean;
+      // Turn off the user's Codex MCP servers for AOG calls (-c mcp_servers.<name>.enabled=false).
+      disable_mcp_servers?: boolean;
+    };
+    gemini?: {
+      enabled: boolean;
+      model?: string;
+      // Binary behind the "gemini" seat. "agy" (Antigravity CLI) is the default;
+      // "gemini" is the legacy Gemini CLI path.
+      cli?: "agy" | "gemini";
+    };
   };
+  // "subscription" strips provider API keys from every child process so each
+  // CLI bills its own sign-in; "inherit" passes the environment through.
+  billing: BillingMode;
   defaults: {
     chairman: AgentId;
     timeout: number;

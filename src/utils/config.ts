@@ -7,9 +7,12 @@ import type { AogConfig } from "../agents/types.js";
 const DEFAULT_CONFIG: AogConfig = {
   agents: {
     claude: { enabled: true, model: "sonnet", maxTurns: 20, maxBudgetUsd: 5.0 },
-    codex: { enabled: true, model: "gpt-5.4", useNativeMcp: false },
-    gemini: { enabled: true, model: "gemini-2.5-pro" },
+    // No model pins for codex/gemini: each CLI uses its own default.
+    // Claude keeps the "sonnet" alias.
+    codex: { enabled: true, useNativeMcp: false, disable_mcp_servers: true },
+    gemini: { enabled: true, cli: "agy" },
   },
+  billing: "subscription",
   defaults: {
     chairman: "claude",
     timeout: 300000,
@@ -26,6 +29,8 @@ const DEFAULT_CONFIG: AogConfig = {
   routing: {},
 };
 
+export { DEFAULT_CONFIG };
+
 export async function loadConfig(projectRoot?: string): Promise<AogConfig> {
   const root = projectRoot ?? process.cwd();
 
@@ -41,8 +46,8 @@ export async function loadConfig(projectRoot?: string): Promise<AogConfig> {
         const content = await readFile(configPath, "utf-8");
         const parsed = parseYaml(content) as Partial<AogConfig>;
         return mergeConfig(DEFAULT_CONFIG, parsed);
-      } catch {
-        // Invalid config
+      } catch (error) {
+        console.error(`[aog] Ignoring invalid ${configPath}: ${(error as Error).message}`);
       }
     }
   }
@@ -57,6 +62,7 @@ function mergeConfig(defaults: AogConfig, overrides: Partial<AogConfig>): AogCon
       codex: { ...defaults.agents.codex!, ...overrides.agents?.codex },
       gemini: { ...defaults.agents.gemini!, ...overrides.agents?.gemini },
     },
+    billing: overrides.billing === "inherit" ? "inherit" : defaults.billing,
     defaults: { ...defaults.defaults, ...overrides.defaults },
     security: { ...defaults.security, ...overrides.security },
     routing: { ...defaults.routing, ...overrides.routing },

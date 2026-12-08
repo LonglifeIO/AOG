@@ -38,7 +38,8 @@ beforeEach(() => {
   // Path-based file content: each worktree returns its own large file
   // with a unique end-marker so we can prove the full content survived.
   mockedReadFile.mockImplementation(async (path: string | URL) => {
-    const p = String(path);
+    // Normalise separators: path.join builds "\\tmp\\wt-codex\\…" on Windows.
+    const p = String(path).replace(/\\/g, "/");
     if (p.includes("/wt-codex/")) return LARGE_BODY + "// CODEX_END_MARKER\n";
     if (p.includes("/wt-claude/")) return LARGE_BODY + "// CLAUDE_END_MARKER\n";
     if (p.includes("/wt-gemini/")) return LARGE_BODY + "// GEMINI_END_MARKER\n";
