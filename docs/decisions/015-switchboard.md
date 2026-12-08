@@ -71,9 +71,21 @@ agent call, council included:
 - A call over the daily cap is not made. It returns
   `status: "over_budget"` with a one-line reason. In council this shows up
   as a normal partial failure.
-- Every call and every refusal is appended to `.aog/usage.jsonl`. Counts
-  are read back from the file, so caps survive restarts. "Today" is the
-  local calendar day.
+- **One ledger per machine:** `~/.aog/usage.jsonl`, or
+  `$AOG_HOME/usage.jsonl`. Every project's AOG server appends to it, and
+  each event carries a `project` field. Caps are checked against the
+  machine-wide count, because provider quotas are per account.
+- **Events:** each call logs a `start` event and a `finish` event (call id,
+  timestamp, project, agent, tool, model, duration; the finish also has
+  status and tokens). An over-cap call logs one `over_budget` event.
+- **Counting:** counts are read back from the file, so caps survive
+  restarts. A started call with no finish (a crash, or another process
+  mid-call) still counts and still sets the spacing. "Today" is the local
+  calendar day.
+- **Research pre-check:** before an agy research call, AOG runs
+  `agy usage --json`, which makes no model call. A signed-out agy or a
+  Gemini bucket at 0% fails fast without spending a call. `aog_usage`
+  shows the same quota next to AOG's own counts.
 - Refusals (`over_budget`, or a model AOG refused before spawning) do not
   count. Failed calls that did spawn do count, because they may have used
   quota.
@@ -151,9 +163,17 @@ codex-cli 0.162.1. They take precedence over the docs.
 - Works on native Windows.
 
 **Limits:**
-- Budgets are per project (`.aog/` under the server's working directory),
-  while provider quotas are per account. Several projects can together
-  exceed what one cap suggests.
+- **Concurrent processes:** the per-agent lock is in-process. Two AOG
+  servers (two projects) calling the same agent at the same moment can
+  both pass the cap check, so a cap can be exceeded by one call per
+  concurrent process. Spacing is likewise best-effort across processes.
+- **Long prompts are passed as command-line arguments.** Windows caps a
+  whole command line at about 32K characters, after the cmd.exe bypass
+  above. Large council review payloads (several full diffs or research
+  documents in one review prompt) may exceed it and fail to spawn.
+  Hand-offs keep prompts small: consult inlines context only up to 20K
+  characters. A fix would pass the prompt through a file or stdin; that
+  is not done yet.
 - Council runs are slower: a council's repeat calls to one agent are spaced
   by `min_interval_seconds`.
 - `aog_research` with gemini cannot read the repo (empty scratch folder).

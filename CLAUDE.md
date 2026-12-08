@@ -18,7 +18,7 @@ Solo is the default mode. Council runs only when a call passes
 MCP Client (Claude Code)
   └── AOG MCP Server (TypeScript, stdio)
        ├── Tools: consult / research / image / usage (+ build, synthesize, pipeline, status, cancel)
-       ├── Agent Manager: spawners + UsageLedger (daily caps, spacing, .aog/usage.jsonl)
+       ├── Agent Manager: spawners + UsageLedger (daily caps, spacing, ~/.aog/usage.jsonl machine-wide)
        │     claude.ts · codex.ts · agy.ts (gemini seat) · gemini.ts (legacy)
        ├── utils/cli.ts: cross-platform launch, --version detection, billing env
        ├── Council (opt-in): fan-out → cross-review → chairman synthesis
@@ -60,7 +60,9 @@ MCP Client (Claude Code)
     `-c mcp_servers.<name>.enabled=false`.
   - Generated images land in `$CODEX_HOME/generated_images/<thread_id>/`.
 - **Git worktrees** isolate council agents. **File-based state** lives in
-  `.aog/` (sessions, `usage.jsonl`).
+  the project's `.aog/` (sessions). The usage ledger is machine-wide:
+  `~/.aog/usage.jsonl`, or `$AOG_HOME`. Tests must set `AOG_HOME` to a
+  temp dir before constructing an `AgentManager`.
 
 ## Project Structure
 

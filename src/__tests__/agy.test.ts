@@ -10,6 +10,8 @@ import {
   isAllowedGeminiModel,
   parseAgyOutput,
   printTimeoutSeconds,
+  parseAgyUsage,
+  formatAgyQuota,
 } from "../agents/agy.js";
 import type { SpawnOptions } from "../agents/types.js";
 
@@ -142,5 +144,34 @@ describe("agy failures (synthetic fixtures)", () => {
 
   it("classifier passes unknown errors through without guessing", () => {
     expect(classifyAgyError("disk full")).toBe("agy failed (ERROR): disk full");
+  });
+});
+
+describe("agy usage --json (quota preflight)", () => {
+  it("parses the live fixture: Gemini group only, nothing exhausted", () => {
+    const q = parseAgyUsage(fixture("agy-usage.json"));
+    expect(q.ok).toBe(true);
+    if (!q.ok) return;
+    expect(q.gemini.map((b) => b.window)).toEqual(["weekly", "5h"]);
+    expect(q.gemini.every((b) => b.remaining_fraction > 0.9)).toBe(true);
+    expect(q.exhausted).toBeNull();
+    expect(formatAgyQuota(q)).toMatch(/^gemini quota \(agy\): weekly \d+\.\d% left \(resets .+\), 5h /);
+  });
+
+  it("flags an exhausted Gemini bucket", () => {
+    const d = JSON.parse(fixture("agy-usage.json"));
+    d.command.data.groups[0].buckets[1].remaining_fraction = 0;
+    const q = parseAgyUsage(JSON.stringify(d));
+    expect(q.ok && q.exhausted?.window).toBe("5h");
+  });
+
+  it("signed out (synthetic) → one-line auth error", () => {
+    const q = parseAgyUsage("", 1, "Error: not signed in. Run agy to sign in.\n");
+    expect(q).toEqual({ ok: false, error: expect.stringMatching(/^agy is not signed in/) });
+  });
+
+  it("unexpected format → clear error rather than a guess", () => {
+    const q = parseAgyUsage(JSON.stringify({ status: "SUCCESS", response: "", command: { data: { groups: [] } } }));
+    expect(q).toEqual({ ok: false, error: expect.stringMatching(/no Gemini quota group/) });
   });
 });

@@ -1,29 +1,32 @@
-# AOG — CLI Council Integration for Codex
+# AOG — project instructions for Codex
 
-This project uses AOG (CLI Council) to orchestrate multi-agent coding workflows
-across Claude Code, Codex CLI, and Gemini CLI.
+This repository is AOG, a TypeScript MCP server for Claude Code. Claude
+Code does the work itself and uses AOG for three budgeted hand-offs:
+`aog_consult` (codex), `aog_research` (gemini via `agy`) and `aog_image`
+(codex). Council runs only on explicit request. See
+`docs/decisions/015-switchboard.md`.
 
-## Available MCP Tools
+If you were started by AOG (a consult, research, image or council call),
+do exactly the task in your prompt. Do not call AOG tools yourself and do
+not hand work back to AOG.
 
-When the AOG MCP server is running, you have access to:
+## Current MCP tools
 
-- `council_delegate` — Route a task to the best CLI agent
-- `council_run` — Fan out a task to multiple agents with cross-review
-- `council_pipeline` — Execute a multi-stage pipeline
-- `council_status` — Check running session status
-- `council_cancel` — Cancel a running session
+`aog_consult`, `aog_research`, `aog_image`, `aog_usage`, `aog_build`,
+`aog_synthesize`, `aog_pipeline`, `aog_status`, `aog_cancel`, and
+`aog_council` (a deprecated alias for `aog_build` with `mode: "council"`).
 
 ## Project Structure
 
 - `src/` — TypeScript MCP server source
-- `templates/` — YAML pipeline templates
-- `skills/` — Cross-CLI SKILL.md definitions
-- `.aog/` — Runtime state (sessions, worktrees, PIDs)
+- `templates/` — YAML pipeline templates and worker instructions
+- `skills/` — SKILL.md definitions (`aog-switchboard` is for Claude Code)
+- `.aog/` — runtime state (sessions, worktrees); the usage ledger is `~/.aog/usage.jsonl`
 
 ## Conventions
 
-- Use `execa` for child process management
-- Use `simple-git` for git operations
-- Use `zod` for schema validation
+- Spawn CLIs through `src/utils/cli.ts` (execa, `stdin: "ignore"`, filtered env)
+- Use `simple-git` for git operations and `zod` for schemas
 - All agent output is normalized to the `AgentResult` interface
 - Inter-agent context is passed as structured JSON, never raw conversation
+- Unit tests use recorded fixtures; never make live CLI calls in tests

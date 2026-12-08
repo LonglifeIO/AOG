@@ -74,14 +74,22 @@ async function managerWithFakes(root: string, yaml?: string) {
 const totalCalls = (fakes: Record<string, FakeSpawner>) => Object.values(fakes).reduce((n, f) => n + f.calls.length, 0);
 
 let root: string;
+let ledgerHome: string;
 const origCwd = process.cwd();
+const origAogHome = process.env.AOG_HOME;
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "aog-switch-"));
+  // Keep the machine-wide ledger out of the real ~/.aog.
+  ledgerHome = mkdtempSync(join(tmpdir(), "aog-home-"));
+  process.env.AOG_HOME = ledgerHome;
   process.chdir(root);
 });
 afterAll(() => {
   process.chdir(origCwd);
+  if (origAogHome === undefined) delete process.env.AOG_HOME;
+  else process.env.AOG_HOME = origAogHome;
   rmSync(root, { recursive: true, force: true });
+  rmSync(ledgerHome, { recursive: true, force: true });
 });
 beforeEach(() => {
   mockRun.mockClear();
@@ -140,10 +148,18 @@ describe("aog_build with default config", () => {
   });
 });
 
+describe("machine-wide ledger location", () => {
+  it("lives under AOG_HOME (default ~/.aog), not the project", async () => {
+    const { m } = await managerWithFakes(root);
+    expect(m.ledger.logPath).toBe(join(ledgerHome, "usage.jsonl"));
+  });
+});
+
 describe("budget enforced at AgentManager.spawn", () => {
   it("a sixth gemini call under balanced is refused with a clear message and never spawned", async () => {
     const dir = mkdtempSync(join(tmpdir(), "aog-mgr-"));
     try {
+      process.env.AOG_HOME = mkdtempSync(join(dir, "home-"));
       // Spacing off so the test does not sleep; cap stays at the balanced default (5).
       const { m, fakes } = await managerWithFakes(dir, "budget:\n  preset: balanced\n  min_interval_seconds:\n    gemini: 0\n");
       const results: AgentResult[] = [];
@@ -154,6 +170,7 @@ describe("budget enforced at AgentManager.spawn", () => {
       expect(results[5].status).toBe("over_budget");
       expect(results[5].result).toMatch(/^over budget: gemini has used 5\/5 calls today/);
     } finally {
+      process.env.AOG_HOME = ledgerHome;
       rmSync(dir, { recursive: true, force: true });
     }
   });

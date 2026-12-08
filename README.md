@@ -4,6 +4,8 @@
 
 # AOG — a switchboard for Claude Code, Codex and Gemini
 
+> npm still has `aog-mcp-server@2.0.1`, the old council-by-default version; the switchboard below is not published yet.
+
 **AOG** (Anthropic, OpenAI, Google) is an MCP server for Claude Code. Claude
 does the work itself; AOG gives it three hand-offs to other models and a
 daily budget:
@@ -130,9 +132,15 @@ included.
 - **Over the cap:** the call is **not made**. You get
   `status: "over_budget"` with a one-line reason. The cap resets at local
   midnight.
-- **Log:** every call and refusal goes to `.aog/usage.jsonl` (agent, purpose,
-  status, duration, tokens). Caps are counted from this file, so they survive
-  restarts. They are per project directory.
+- **Log:** one ledger for the whole machine, `~/.aog/usage.jsonl` (or
+  `$AOG_HOME/usage.jsonl`), shared by every project.
+  - Each call logs a start and a finish event: timestamp, project, agent,
+    tool, model, duration, status and tokens. Refusals log one event.
+  - Caps are counted machine-wide from this file, so they survive restarts
+    and match per-account provider quotas.
+- **Real Gemini quota:** `aog_usage` also shows what `agy usage --json`
+  reports. `aog_research` runs the same check first (no model call), so a
+  signed-out agy or an empty quota is caught before any call.
 
 ## Configuration
 
