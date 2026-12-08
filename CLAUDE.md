@@ -38,6 +38,11 @@ MCP Client (Claude Code)
   processes. Every spawn uses `spawnOptions()` / `runCli()` / `runShell()`
   from `src/utils/cli.ts`, which set `extendEnv: false` and
   `stdin: "ignore"`.
+  - Exception: simple-git (worktrees, diffs) inherits the environment,
+    because simple-git rejects an explicit env containing `EDITOR`,
+    `PAGER`, `GIT_ASKPASS` and similar.
+- **Config `agents.<id>.model` is not passed to spawns** (pre-existing).
+  A model is chosen per call through the tool's `model` argument.
 - **Cross-platform.**
   - Detect a CLI with `<bin> --version`, never `which`.
   - Run shell commands with execa `shell: true`, never `sh -c`.
@@ -72,7 +77,8 @@ MCP Client (Claude Code)
 - `src/utils/cli.ts`: `resolveCli`, `detectCli`, `runCli`, `runShell`,
   `childEnv`, billing mode.
 - `src/utils/config.ts`: `aog.config.yaml` loader. Defaults: solo,
-  balanced, subscription, agy.
+  balanced, subscription, agy. Claude's config `model: sonnet` is kept but
+  not wired into spawns.
 - `src/council/`, `src/pipeline/`, `src/worktree/`, `src/router/`,
   `src/interaction/`, `src/conflict/`, `src/dispatch/`: as in v2.0.
 - `skills/aog-switchboard/SKILL.md`: tells Claude Code when to hand off.

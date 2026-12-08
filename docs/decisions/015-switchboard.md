@@ -97,6 +97,17 @@ using `extendEnv: false`, so each CLI bills its own sign-in. A one-time
 stderr notice names the keys it removed. The user's own environment is not
 touched.
 
+Exception: git run through simple-git (worktrees, diffs) inherits the
+environment. simple-git 3.36 rejects an explicit env containing `EDITOR`,
+`PAGER`, `GIT_ASKPASS`, `GIT_SSH_COMMAND`, `GIT_CONFIG_*` and about 15
+similar variables unless its "unsafe" overrides are enabled. Stripping
+those variables instead could break git auth for submodule updates. Git
+itself reads no provider keys.
+
+Models: no default pin for codex or gemini. Claude's config alias `sonnet`
+stays in the defaults, but `agents.<id>.model` has never been passed to a
+spawn; models are chosen per call through the tool's `model` argument.
+
 ### 6. Cross-platform
 
 - **Detection:** `<bin> --version` with an 8 s timeout, instead of `which`.
