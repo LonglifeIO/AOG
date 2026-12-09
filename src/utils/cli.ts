@@ -1,6 +1,6 @@
 import { execa, type Options as ExecaOptions } from "execa";
 import { existsSync, readFileSync } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, join, win32 } from "node:path";
 import { noticeOnce } from "./notices.js";
 
 /**
@@ -144,7 +144,8 @@ export function shimTarget(shimPath: string, content?: string): string | null {
   }
   const match = text.match(/"%(?:~)?dp0%\\?([^"]+?\.(?:c|m)?js)"/i);
   if (!match) return null;
-  const script = resolve(dirname(shimPath), match[1].replace(/^\\/, ""));
+  // npm cmd-shims only exist on Windows: use Windows path rules on any host.
+  const script = win32.resolve(win32.dirname(shimPath), match[1].replace(/^\\/, ""));
   return content !== undefined || existsSync(script) ? script : null;
 }
 

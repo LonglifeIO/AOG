@@ -91,15 +91,23 @@ function errorText(error: unknown): string {
   return String(error);
 }
 
+const QUOTA_RE = /quota|rate.?limit|resource.?exhausted|\b429\b|limit (?:reached|exceeded)|usage limit|out of credits/i;
+const AUTH_RE = /not (?:signed|logged) in|sign[- ]?in required|please (?:sign|log) ?in|unauthori[sz]ed|unauthenticated|\b401\b|authenticat(?:e|ion) (?:required|failed)|login required/i;
+
+export type AgyErrorKind = "quota" | "auth" | "unknown";
+
+export function classifyAgyErrorKind(text: string): AgyErrorKind {
+  if (QUOTA_RE.test(text)) return "quota";
+  if (AUTH_RE.test(text)) return "auth";
+  return "unknown";
+}
+
 /** Turn any agy failure text into one clear line. */
 export function classifyAgyError(text: string, status = "ERROR"): string {
   const line = firstLine(text) || "no error text";
-  if (/quota|rate.?limit|resource.?exhausted|\b429\b|limit (?:reached|exceeded)|usage limit|out of credits/i.test(text)) {
-    return `agy quota exhausted: ${line}. Check \`agy usage\` and wait for the reset.`;
-  }
-  if (/not (?:signed|logged) in|sign[- ]?in required|please (?:sign|log) ?in|unauthori[sz]ed|unauthenticated|\b401\b|authenticat(?:e|ion) (?:required|failed)|login required/i.test(text)) {
-    return `agy is not signed in: run \`agy\` once in a terminal to sign in. (${line})`;
-  }
+  const kind = classifyAgyErrorKind(text);
+  if (kind === "quota") return `agy quota exhausted: ${line}. Check \`agy usage\` and wait for the reset.`;
+  if (kind === "auth") return `agy is not signed in: run \`agy\` once in a terminal to sign in. (${line})`;
   return `agy failed (${status}): ${line}`;
 }
 
@@ -191,7 +199,9 @@ export interface AgyQuotaBucket {
 
 export type AgyQuota =
   | { ok: true; gemini: AgyQuotaBucket[]; exhausted: AgyQuotaBucket | null }
-  | { ok: false; error: string };
+  // kind "auth" / "quota": a clear signed-out or out-of-quota answer.
+  // kind "unknown": the output could not be read (format change, timeout…).
+  | { ok: false; error: string; kind: AgyErrorKind };
 
 /**
  * Parse `agy usage --json`. Only the "Gemini Models" group matters: the
@@ -201,12 +211,16 @@ export function parseAgyUsage(stdout: string, exitCode = 0, stderr = ""): AgyQuo
   const env = extractEnvelope(stdout) as (AgyEnvelope & { command?: { data?: { groups?: unknown } } }) | null;
   if (!env || exitCode !== 0 || (env.status && env.status !== "SUCCESS")) {
     const detail = errorText(env?.error) || stderr.trim() || stdout.trim() || `exit code ${exitCode}`;
-    return { ok: false, error: classifyAgyError(detail, env?.status ?? `exit ${exitCode}`) };
+    return {
+      ok: false,
+      error: classifyAgyError(detail, env?.status ?? `exit ${exitCode}`),
+      kind: classifyAgyErrorKind(detail),
+    };
   }
   const groups = Array.isArray(env.command?.data?.groups) ? (env.command!.data!.groups as Array<Record<string, unknown>>) : [];
   const group = groups.find((g) => typeof g.name === "string" && /^gemini/i.test(g.name));
   if (!group || !Array.isArray(group.buckets)) {
-    return { ok: false, error: "agy usage: no Gemini quota group in the output (format changed?)" };
+    return { ok: false, error: "agy usage: no Gemini quota group in the output (format changed?)", kind: "unknown" };
   }
   const gemini: AgyQuotaBucket[] = (group.buckets as Array<Record<string, unknown>>).map((b) => ({
     id: String(b.id ?? ""),
@@ -248,10 +262,10 @@ export class AgySpawner implements AgentSpawner {
     try {
       const r = await runCli(this.binary, ["usage", "--json"], { timeout: timeoutMs, reject: false, extraEnv: { NO_COLOR: "1" } });
       const run = r as unknown as { stdout?: unknown; stderr?: unknown; exitCode?: number; timedOut?: boolean };
-      if (run.timedOut) return { ok: false, error: `agy usage timed out after ${Math.round(timeoutMs / 1000)}s` };
+      if (run.timedOut) return { ok: false, error: `agy usage timed out after ${Math.round(timeoutMs / 1000)}s`, kind: "unknown" };
       return parseAgyUsage(String(run.stdout ?? ""), run.exitCode ?? 1, String(run.stderr ?? ""));
     } catch (error) {
-      return { ok: false, error: `agy usage failed to start: ${firstLine((error as Error).message ?? String(error))}` };
+      return { ok: false, error: `agy usage failed to start: ${firstLine((error as Error).message ?? String(error))}`, kind: "unknown" };
     }
   }
 

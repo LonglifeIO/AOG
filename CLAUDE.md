@@ -127,5 +127,4 @@ npm run test:run   # vitest; fixtures only, no live CLI calls
 - `aog init` setup wizard
 - Container isolation mode
 - Pipeline resume after approval pause
-- Account-wide (cross-project) budget ledger
 - Codex native MCP server backend

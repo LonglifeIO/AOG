@@ -181,7 +181,7 @@ describe("aog_research council/solo dispatch", () => {
 
   it("R3d: agy preflight (agy usage) fails → one-line reason, no model call", async () => {
     const am = makeAgentManager({});
-    am.geminiQuota.mockResolvedValueOnce({ ok: false, error: "agy is not signed in: run `agy` once in a terminal to sign in. (Not signed in.)" });
+    am.geminiQuota.mockResolvedValueOnce({ ok: false, kind: "auth", error: "agy is not signed in: run `agy` once in a terminal to sign in. (Not signed in.)" });
     const result = await handleResearch(
       { question: "x?", mode: "solo" },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -192,6 +192,26 @@ describe("aog_research council/solo dispatch", () => {
     expect(am.spawn).not.toHaveBeenCalled();
     expect(result.status).toBe("failed");
     expect(String(result.error)).toMatch(/^agy is not signed in/);
+  });
+
+  it("R3d2: unreadable agy usage output → one-time notice, research goes ahead", async () => {
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    const am = makeAgentManager({});
+    am.geminiQuota.mockResolvedValue({ ok: false, kind: "unknown", error: "agy usage: no Gemini quota group in the output (format changed?)" });
+    const ask = () =>
+      handleResearch(
+        { question: "unreadable usage?", mode: "solo" },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        am as any,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        noopWorktree as any
+      );
+    const result = await ask();
+    await ask();
+    expect(am.spawn).toHaveBeenCalledTimes(2);
+    expect(result.status).toBe("completed");
+    const notices = stderr.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("Could not read `agy usage --json`"));
+    expect(notices).toHaveLength(1);
   });
 
   it("R3e: Gemini quota at 0% → refused before calling", async () => {
