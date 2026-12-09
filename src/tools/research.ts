@@ -164,10 +164,17 @@ async function runSoloResearch(
 
   // Preflight for agy: `agy usage --json` (no model call) catches a
   // signed-out CLI or an exhausted Gemini quota before spending anything.
+  // If the output can't be read (format change, timeout), go ahead.
   if (agent === "gemini") {
     const quota = await agentManager.geminiQuota();
-    if (quota && !quota.ok) {
+    if (quota && !quota.ok && quota.kind !== "unknown") {
       return { taskId, mode: "solo", status: "failed", agent, error: quota.error, duration_ms: 0 };
+    }
+    if (quota && !quota.ok) {
+      noticeOnce(
+        "agy-usage-unreadable",
+        `[aog] Could not read \`agy usage --json\` (${quota.error}); skipping the quota check and calling agy anyway.`
+      );
     }
     if (quota?.ok && quota.exhausted) {
       const b = quota.exhausted;

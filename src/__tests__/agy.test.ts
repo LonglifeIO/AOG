@@ -167,11 +167,22 @@ describe("agy usage --json (quota preflight)", () => {
 
   it("signed out (synthetic) → one-line auth error", () => {
     const q = parseAgyUsage("", 1, "Error: not signed in. Run agy to sign in.\n");
-    expect(q).toEqual({ ok: false, error: expect.stringMatching(/^agy is not signed in/) });
+    expect(q).toEqual({ ok: false, error: expect.stringMatching(/^agy is not signed in/), kind: "auth" });
   });
 
   it("unexpected format → clear error rather than a guess", () => {
     const q = parseAgyUsage(JSON.stringify({ status: "SUCCESS", response: "", command: { data: { groups: [] } } }));
-    expect(q).toEqual({ ok: false, error: expect.stringMatching(/no Gemini quota group/) });
+    expect(q).toEqual({ ok: false, error: expect.stringMatching(/no Gemini quota group/), kind: "unknown" });
+  });
+
+  it("non-JSON output with no recognisable reason → kind unknown (caller goes ahead)", () => {
+    const q = parseAgyUsage("Gemini Models\tWeekly\t99%", 0, "");
+    expect(q.ok).toBe(false);
+    expect(!q.ok && q.kind).toBe("unknown");
+  });
+
+  it("quota error from agy usage → kind quota", () => {
+    const q = parseAgyUsage("", 1, "RESOURCE_EXHAUSTED: quota reached");
+    expect(!q.ok && q.kind).toBe("quota");
   });
 });

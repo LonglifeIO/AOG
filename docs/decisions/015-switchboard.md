@@ -83,8 +83,10 @@ agent call, council included:
   mid-call) still counts and still sets the spacing. "Today" is the local
   calendar day.
 - **Research pre-check:** before an agy research call, AOG runs
-  `agy usage --json`, which makes no model call. A signed-out agy or a
-  Gemini bucket at 0% fails fast without spending a call. `aog_usage`
+  `agy usage --json`, which makes no model call. A clear signed-out answer
+  or a Gemini bucket at 0% fails fast without spending a call. Output that
+  can't be read (a format change or a timeout) gets a one-time notice, and
+  the call goes ahead. `aog_usage`
   shows the same quota next to AOG's own counts.
 - Refusals (`over_budget`, or a model AOG refused before spawning) do not
   count. Failed calls that did spawn do count, because they may have used

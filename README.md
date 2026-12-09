@@ -140,7 +140,8 @@ included.
     and match per-account provider quotas.
 - **Real Gemini quota:** `aog_usage` also shows what `agy usage --json`
   reports. `aog_research` runs the same check first (no model call), so a
-  signed-out agy or an empty quota is caught before any call.
+  signed-out agy or an empty quota is caught before any call. If that output
+  can't be read, AOG prints a one-time notice and makes the call anyway.
 
 ## Configuration
 
@@ -225,7 +226,8 @@ Override a template with `.aog/templates/{name}.yaml` in your project.
 - **Billing isolation:** provider API keys are stripped from child processes
   by default.
 - **Git worktree isolation** for council; **output sanitization** between
-  agents; audit and usage logs in `.aog/`.
+  agents; sessions and audit logs in the project's `.aog/`; the usage
+  ledger in `~/.aog/usage.jsonl`.
 
 ## Development
 
