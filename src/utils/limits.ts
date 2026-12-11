@@ -8,7 +8,7 @@ export type LimitKind = "provider_quota" | "provider_auth";
 // Phrases providers use for an exhausted account. A bare "quota", "limit
 // exceeded" or "401" is too common in ordinary errors to count.
 export const QUOTA_RE =
-  /(?:reached|hit|exceeded|exhausted)[^.\n]{0,24}quota|quota[^.\n]{0,24}(?:exceeded|exhausted|reached)|insufficient_quota|rate.?limit|resource.?exhausted|\b429\b|too many requests|usage limit|out of credits/i;
+  /(?:reached|hit|exceeded|exhausted)[^.\n]{0,24}quota|quota[^.\n]{0,24}(?:exceeded|exhausted|reached)|insufficient_quota|rate.?limit|resource.?exhausted|\b429\b|too many requests|usage limit|(?:hour|daily|weekly|session) limit (?:reached|exceeded)|out of credits/i;
 export const AUTH_RE =
   /not (?:signed|logged) in|sign[- ]?in required|please (?:sign|log) ?in|unauthori[sz]ed|unauthenticated|authenticat(?:e|ion) (?:required|failed)|login required/i;
 

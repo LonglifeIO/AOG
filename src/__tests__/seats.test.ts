@@ -135,6 +135,18 @@ describe("manual disables: set by a person in a config file, never cleared by AO
     expect((await call(b.m, "codex")).status).toBe("completed");
   });
 
+  it.each(["false", "no", "off", "\"false\"", "Off", "NO"])("enabled: %s disables the seat (project and machine files)", async (v) => {
+    const { m } = await server(project(NO_SPACING + `agents:\n  codex:\n    enabled: ${v}\n`), fakeClock());
+    expect((await call(m, "codex")).status).toBe("disabled");
+    writeFileSync(join(home, "config.yaml"), `agents:\n  claude:\n    enabled: ${v}\n`);
+    expect((await call(m, "claude")).status).toBe("disabled");
+  });
+
+  it("enabled: true / yes keeps the seat open", async () => {
+    const { m } = await server(project(NO_SPACING + "agents:\n  codex:\n    enabled: yes\n"), fakeClock());
+    expect((await call(m, "codex")).status).toBe("completed");
+  });
+
   it("a disable is checked before suspension and caps", async () => {
     const clock = fakeClock();
     const { m, fakes } = await server(project(), clock);
@@ -380,16 +392,22 @@ describe("recovery: one probe after the reset, leased machine-wide", () => {
     expect((u.summary as string[]).join("\n")).not.toMatch(/NaN/);
   });
 
-  it("gemini on a cooldown: a free agy usage check showing capacity reopens it early", async () => {
+  it("gemini on a cooldown waits it out, even if agy usage shows capacity (it did when the call failed)", async () => {
     const clock = fakeClock();
     const { m, fakes } = await server(project(), clock);
+    let checks = 0;
+    m.geminiQuota = async () => { checks++; return { ok: true, gemini: [], exhausted: null }; };
     fakes.gemini.queue.push({ status: "failed", result: "429 Too Many Requests" });
     await call(m, "gemini");
-    expect(seatsFile().agents.gemini.suspended.reset_source).toBe("cooldown");
-    clock.t += 5 * MIN;
-    m.geminiQuota = async () => ({ ok: true, gemini: [], exhausted: null });
-    expect((await call(m, "gemini")).status).toBe("completed");
-    expect(seatsFile().agents.gemini.suspended).toBeNull();
+    expect(seatsFile().agents.gemini.suspended).toMatchObject({ reset_source: "cooldown", cooldown_minutes: 60 });
+    expect((await call(m, "gemini")).status).toBe("suspended");
+    clock.t += 30 * MIN;
+    expect((await call(m, "gemini")).status).toBe("suspended");
+    expect(fakes.gemini.calls).toHaveLength(1);
+    checks = 0;
+    clock.t += 31 * MIN;
+    expect((await call(m, "gemini")).status).toBe("completed"); // after the cooldown: free check, then the call
+    expect(checks).toBe(1);
   });
 
   it("a stale lock left by a crashed process is broken", async () => {
@@ -423,6 +441,8 @@ describe("detection", () => {
     expect(classifyLimitText("Please log in: not logged in")).toBe("provider_auth");
     expect(classifyLimitText("exit code 1")).toBeNull();
     expect(classifyLimitText("RESOURCE_EXHAUSTED: You have reached your quota for Gemini Models.")).toBe("provider_quota");
+    expect(classifyLimitText("5-hour limit reached ∙ resets 3pm")).toBe("provider_quota");
+    expect(classifyLimitText("Weekly limit reached")).toBe("provider_quota");
   });
 
   it("only the error line counts: model output and generic limits never suspend a seat", () => {

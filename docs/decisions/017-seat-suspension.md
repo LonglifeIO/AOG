@@ -21,7 +21,8 @@ Builds on ADR-016. Caps, presets and spacing are unchanged.
    - **Disabled** is a person's choice. It lives only in files a person
      edits: `agents.<id>.enabled: false` in the project config, or in
      `$AOG_HOME/config.yaml` for the whole machine (AOG reads only that key
-     there). AOG re-reads both on change and never writes them. There is no
+     there). `no`, `off` and `"false"` count as false too. AOG re-reads
+     both on change and never writes them. There is no
      tool that disables or enables a seat.
    - **Suspended** is AOG's own state, in `$AOG_HOME/seats.json`. It never
      holds a disable, so deleting it can't re-enable anything.
@@ -39,8 +40,9 @@ Builds on ADR-016. Caps, presets and spacing are unchanged.
      `error_kind`.
 4. **Recover automatically after the reset.**
    - gemini: `agy usage --json` first (no model call). Capacity clears the
-     suspension; still exhausted moves the reset to agy's time. On a
-     cooldown this check runs before the reset too.
+     suspension; still exhausted moves the reset to agy's time.
+     A cooldown itself is never cut short: for gemini it exists only
+     because `agy usage` showed capacity when the call failed.
    - Otherwise the next real call is the probe. A lease in `seats.json`
      (call id, pid, project, expiry = timeout + spacing + 2 min) lets one
      server probe while the others refuse with "probing elsewhere". The lease

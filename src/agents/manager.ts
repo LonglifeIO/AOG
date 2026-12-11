@@ -27,6 +27,15 @@ import { SeatStore, type SeatRecord } from "../utils/seats.js";
 
 const MIN = 60_000;
 const AGENT_IDS: AgentId[] = ["claude", "codex", "gemini"];
+/**
+ * `enabled` turned off by hand. YAML 1.2 reads `no` and `off` as strings, and
+ * people quote "false": all of these count, so a seat meant to be off is off.
+ */
+export function isDisabledValue(v: unknown): boolean {
+  if (v === false || v === 0) return true;
+  return typeof v === "string" && /^(?:false|no|off|0|disabled?)$/i.test(v.trim());
+}
+
 const realClock: Clock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
 
 /** Cooldown when the provider gives no reset time; doubled per failed probe up to the max. */
@@ -199,7 +208,7 @@ export class AgentManager {
     try {
       const parsed = (parseYaml(await readFile(this.machineConfigPath, "utf-8")) ?? {}) as { agents?: Record<string, { enabled?: unknown }> };
       const off = new Set<AgentId>();
-      for (const a of AGENT_IDS) if (parsed?.agents?.[a]?.enabled === false) off.add(a);
+      for (const a of AGENT_IDS) if (isDisabledValue(parsed?.agents?.[a]?.enabled)) off.add(a);
       this.machineDisabled = off;
       this.machineError = null;
     } catch (error) {
@@ -210,7 +219,7 @@ export class AgentManager {
 
   /** A seat a person turned off: project config first, then the machine-wide file. Never set or cleared by AOG. */
   disabledBy(agent: AgentId): { scope: "project" | "machine"; file: string | null } | null {
-    if (this.config?.agents[agent]?.enabled === false) return { scope: "project", file: this.configPath };
+    if (isDisabledValue(this.config?.agents[agent]?.enabled)) return { scope: "project", file: this.configPath };
     if (this.machineDisabled.has(agent)) return { scope: "machine", file: this.machineConfigPath };
     return null;
   }
@@ -415,17 +424,16 @@ export class AgentManager {
             resets_at: sus.resets_at,
             reset_source: sus.reset_source,
             recovery,
-          }, `${agent} is suspended: provider ${sus.reason === "provider_auth" ? "sign-in failure" : "usage limit"} (${sus.reason}) since ${localTime(sus.since)}${when} Not called; don't retry before then.`),
+          }, `${agent} is suspended: provider ${sus.reason === "provider_auth" ? "sign-in failure" : "usage limit"} (${sus.reason}) since ${localTime(sus.since)}${when} Not called; ${recovery === "probing elsewhere" ? "try again in a few minutes" : "don't retry before then"}.`),
           probe: false,
         };
       };
-      // Gemini on a cooldown (no provider reset known): the free agy usage
-      // check may show capacity earlier.
-      const freeCheck = agent === "gemini" && (now >= Date.parse(s.resets_at) || s.reset_source === "cooldown");
-      if (!freeCheck && now < Date.parse(s.resets_at)) return refuse("waiting for reset");
+      // A cooldown is never cut short: for gemini it only exists because
+      // agy usage showed no exhaustion when the call failed.
+      if (now < Date.parse(s.resets_at)) return refuse("waiting for reset");
 
-      // Gemini on agy has a free check (agy usage, no model call).
-      if (freeCheck) {
+      // Past the reset. Gemini on agy has a free check (agy usage, no model call).
+      if (agent === "gemini") {
         const q = await this.geminiQuota().catch(() => null);
         if (q?.ok && !q.exhausted) {
           await this.seats.clear(agent, "recovered: agy usage shows capacity", now);
@@ -435,8 +443,6 @@ export class AgentManager {
           await this.seats.extend(agent, q.exhausted.reset_time, `agy usage: still exhausted (${q.exhausted.window || q.exhausted.id})`, now);
           return refuse("waiting for reset", await this.seats.record(agent));
         }
-        // No answer from the free check: still wait out the cooldown.
-        if (now < Date.parse(s.resets_at)) return refuse("waiting for reset");
       }
 
       // Otherwise this real call is the single probe, leased machine-wide.
