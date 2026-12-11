@@ -387,3 +387,12 @@ describe("6. over budget: which cap, which pool, when it resets", () => {
     expect(f.over_budget?.cap_source).toBe("s");
   });
 });
+
+describe("server version", () => {
+  it("is the package.json version, so the MCP handshake and logs can't drift from it", async () => {
+    const { SERVER_VERSION } = await import("../server.js");
+    const pkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "package.json"), "utf-8"));
+    expect(SERVER_VERSION).toBe(pkg.version);
+    expect(SERVER_VERSION).toBe("3.0.0");
+  });
+});

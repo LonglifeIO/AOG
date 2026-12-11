@@ -4,7 +4,7 @@
 
 # AOG — a switchboard for Claude Code, Codex and Gemini
 
-> npm still has `aog-mcp-server@2.0.1`, the old council-by-default version; the switchboard below is not published yet.
+> npm still has `aog-mcp-server@2.0.1`, the old council-by-default version; the switchboard below (3.0.0 in this repo) is not published yet.
 
 **AOG** (Anthropic, OpenAI, Google) is an MCP server for Claude Code. Claude
 does the work itself; AOG gives it three hand-offs to other models and a
@@ -88,7 +88,7 @@ Claude when a hand-off is worth a scarce call:
 | `aog_synthesize` | Research → implementation plan | solo: claude. `then_build: true` chains into `aog_build` |
 | `aog_pipeline` | Multi-stage YAML workflow | per template |
 | `aog_status` / `aog_cancel` | Inspect / stop a session | — |
-| `aog_council` | **Deprecated alias** → `aog_build` with `mode: "council"` | removed in v2.1.0 |
+| `aog_council` | **Deprecated alias** → `aog_build` with `mode: "council"` | removed in v3.1.0 |
 
 With Claude Code as the client you rarely need `aog_build`; Claude does the
 work itself. It is there for other MCP clients and for council runs.

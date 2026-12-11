@@ -2,7 +2,7 @@
 
 ## Status
 
-Branch `revive/switchboard` (package version still 2.0.1). AOG is a
+`main`, package version 3.0.0 (npm still has 2.0.1). AOG is a
 switchboard: the MCP client (Claude Code) does the work itself, and AOG
 gives it three budgeted hand-offs:
 - `aog_consult`: one read-only second opinion from codex;
@@ -148,7 +148,7 @@ npm run test:run   # vitest; fixtures only, no live CLI calls
 | `aog_synthesize` | Research → plan (claude). `then_build: true` chains into `aog_build`. |
 | `aog_pipeline` | Named multi-stage YAML pipeline. |
 | `aog_status` / `aog_cancel` | Inspect / stop a session. |
-| `aog_council` | **Deprecated alias** → `aog_build` mode=council. Removed in v2.1.0. |
+| `aog_council` | **Deprecated alias** → `aog_build` mode=council. Removed in v3.1.0. |
 
 ## Conventions
 
