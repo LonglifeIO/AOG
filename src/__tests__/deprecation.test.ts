@@ -57,7 +57,7 @@ describe("D1 — aog_council deprecation alias", () => {
 
     const printed = stderr.mock.calls.map((c) => String(c[0])).join("\n");
     expect(printed).toMatch(/aog_council.*deprecated/);
-    expect(printed).toMatch(/Removed in v2\.1\.0/);
+    expect(printed).toMatch(/Removed in v3\.1\.0/);
   });
 
   it("emits the deprecation notice only once across multiple calls", async () => {

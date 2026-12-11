@@ -15,8 +15,20 @@ import { handleImage } from "./tools/image.js";
 import { handleUsage } from "./tools/usage.js";
 import { noticeOnce } from "./utils/notices.js";
 import { EFFORT_LEVELS, type AgentId } from "./agents/types.js";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const VERSION = "2.0.0";
+/** From package.json (one level up from both src/ and dist/), so it can't drift. */
+export const SERVER_VERSION: string = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "package.json"), "utf-8"));
+    return typeof pkg.version === "string" ? pkg.version : "unknown";
+  } catch {
+    return "unknown";
+  }
+})();
+const VERSION = SERVER_VERSION;
 
 /**
  * Forward a v1.x `aog_council` call to the new `aog_build` with
@@ -39,7 +51,7 @@ export async function forwardDeprecatedCouncil(
 ): Promise<Record<string, unknown>> {
   noticeOnce(
     "deprecation-aog-council",
-    `[aog] "aog_council" is deprecated; use "aog_build" with mode: "council". Forwarding now. Removed in v2.1.0.`
+    `[aog] "aog_council" is deprecated; use "aog_build" with mode: "council". Forwarding now. Removed in v3.1.0.`
   );
   return handleBuild(
     {
@@ -201,7 +213,7 @@ const CancelSchema = {
 };
 
 // Deprecation alias for v1.x `aog_council`. Forwards to aog_build with
-// mode=council. Remove in v2.1.0.
+// mode=council. Remove in v3.1.0.
 const DeprecatedCouncilSchema = {
   task: z.string().optional(),
   task_file: z.string().optional(),
@@ -363,11 +375,11 @@ export async function createServer(): Promise<AogServer> {
     }
   );
 
-  // === Deprecated alias (removed in v2.1.0) ===
+  // === Deprecated alias (removed in v3.1.0) ===
 
   server.tool(
     "aog_council",
-    "[DEPRECATED — use aog_build with mode: 'council'] Forwards to aog_build with mode='council'. Removed in v2.1.0.",
+    "[DEPRECATED — use aog_build with mode: 'council'] Forwards to aog_build with mode='council'. Removed in v3.1.0.",
     DeprecatedCouncilSchema,
     async (args, extra) => {
       await fresh();
