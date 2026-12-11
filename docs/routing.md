@@ -2,40 +2,35 @@
 
 Quick reference for which CLI runs when. Source of truth:
 `src/router/index.ts` (solo mode), `src/council/pipeline.ts` (council
-mode), and the per-tool defaults in `src/tools/`.
+mode, opt-in), the per-tool defaults in `src/tools/`, and the budget in
+`src/utils/budget.ts`.
 
-## Default mode: council
+## Default mode: solo (switchboard)
 
-`aog_build`, `aog_research`, and `aog_synthesize` all run council mode
-by default. Council means:
+Since ADR-015, `aog_build`, `aog_research` and `aog_synthesize` run **one
+agent** by default. Council runs only when a call passes
+`mode: "council"`; setting `defaults.mode: council` in `aog.config.yaml`
+also flips the global default back.
 
-- Every available CLI works the task in parallel git worktrees.
-- Outputs are anonymized and cross-reviewed.
-- A chairman synthesizes the result (default: Claude if installed, else
-  the highest-scoring agent).
-- Total wall time = max(individual times), not sum.
+Every agent call, solo or council, goes through the budget in
+`AgentManager.spawn`:
+- a daily cap per agent;
+- `min_interval_seconds` spacing between calls to one agent;
+- start and finish events in the machine-wide ledger `~/.aog/usage.jsonl`
+  (or `$AOG_HOME`).
 
-Pass `mode: "solo"` on any of the three tools to fall back to
-single-agent routing-by-strength. Set `defaults.mode: solo` in
-`aog.config.yaml` to flip the global default.
+## Solo routing
 
-## Solo-mode routing matrix
+| Tool | Agent | Notes |
+|------|-------|-------|
+| `aog_build` | claude, for every `task_type` | Pass `agent` to choose another. Without claude, first available + notice. |
+| `aog_synthesize` | claude | Pass `agent` to override. |
+| `aog_research` | gemini via `agy` | Read-only, in an empty scratch folder. AOG writes the file. No fallback: if agy is missing or signed out, the call fails fast. |
+| `aog_consult` | codex | Read-only (`--sandbox read-only`). `agent` can be `claude` or `gemini`. |
+| `aog_image` | codex | Built-in image tool, in an empty scratch folder. |
 
-Used when `mode: "solo"` is passed (or when council auto-degrades on a
-single-CLI environment).
-
-| Tool | task_type | Primary | Fallback |
-|------|-----------|---------|----------|
-| `aog_build` | IMPLEMENT (default) | Claude | Codex |
-| `aog_build` | GENERATE | Codex | Claude |
-| `aog_build` | RESEARCH / REVIEW / ANALYZE | Gemini | Claude |
-| `aog_build` | DEBUG / REFACTOR / MIGRATE | Claude | Codex |
-| `aog_research` | (n/a) | Gemini | Claude |
-| `aog_synthesize` | (n/a) | Claude | (errors if Claude not installed; pass `agent: "codex"` or `agent: "gemini"` to override) |
-
-The arrow means fallback: AOG picks primary if installed, otherwise
-fallback, otherwise whatever's available. Pass an explicit `agent` to
-override.
+`task_type` is still accepted on `aog_build`, but it no longer picks the
+agent. `getRouteInfo()` notes which CLI is strongest for each type.
 
 ## Council-mode behavior
 
@@ -76,11 +71,11 @@ falls back to solo with a one-time stderr notice:
 
 | You have | What you get |
 |----------|--------------|
-| Claude only | All tools work in solo with Claude. Council auto-degrades. |
-| Codex only | All tools work in solo with Codex (override `aog_synthesize`'s default with `agent: "codex"`). Council auto-degrades. |
-| Gemini only | Same as Codex. Council auto-degrades. |
-| Any 2 of 3 | Council runs with those 2. |
-| All 3 | Council runs with all 3. |
+| Claude only | Build/synthesize work. `aog_research` needs `agent: "claude"` (no agy). Consult/image need codex. Council auto-degrades. |
+| Codex only | Consult and image work. Build/synthesize need `agent: "codex"`; research needs `agent: "codex"`. Council auto-degrades. |
+| agy only | `aog_research` works. Other tools need `agent: "gemini"`. Council auto-degrades. |
+| Any 2 of 3 | Council (when asked for) runs with those 2. |
+| All 3 | Council (when asked for) runs with all 3. |
 
 ## Pipelines
 

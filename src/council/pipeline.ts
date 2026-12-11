@@ -1,4 +1,4 @@
-import { execa } from "execa";
+import { runShell } from "../utils/cli.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentManager } from "../agents/manager.js";
@@ -99,11 +99,14 @@ export async function runCouncilPipeline(opts: RunCouncilOptions): Promise<Counc
       for (const impl of Object.values(implementations)) {
         if (impl.status === "completed" && impl.worktreePath) {
           try {
-            const { stdout, stderr, exitCode } = await execa("sh", ["-c", testCmd], {
+            const run = await runShell(testCmd, {
               cwd: impl.worktreePath,
               timeout: 120_000,
               reject: false,
             });
+            const stdout = String(run.stdout ?? "");
+            const stderr = String(run.stderr ?? "");
+            const exitCode = run.exitCode;
             impl.testResults = {
               passed: exitCode === 0,
               exit_code: exitCode ?? 1,

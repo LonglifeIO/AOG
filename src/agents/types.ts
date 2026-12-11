@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { BillingMode } from "../utils/cli.js";
+import type { BudgetConfig } from "../utils/budget.js";
 
 // Agent identifiers
 export const AgentId = z.enum(["claude", "codex", "gemini"]);
@@ -81,18 +83,87 @@ export interface SessionInfo {
   resumable: boolean;
 }
 
+// Reasoning effort a call can ask for. Codex: -c model_reasoning_effort;
+// claude: --effort. agy has no effort flag (the Gemini model slug sets it).
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh"] as const;
+export type Effort = (typeof EFFORT_LEVELS)[number];
+
+// What a call asked for: null means "the CLI's own default".
+export interface RequestedRun {
+  model: string | null;
+  effort: string | null;
+}
+
+// What the CLI says it ran. null where the CLI does not report it.
+export interface ReportedRun {
+  model: string | null;
+  effort: string | null;
+  source: string; // where these came from, e.g. "claude modelUsage", "not reported by agy"
+}
+
+// Why a call was refused for budget, for messages and callers.
+export interface OverBudgetInfo {
+  agent: AgentId;
+  pool: string;
+  used: number;
+  this_project: number;
+  cap: number;
+  cap_source: string;
+  resets_at: string; // ISO time of the next local midnight
+  resets_in_minutes: number;
+}
+
 // Per-agent result after execution
 export interface AgentResult {
   taskId: string;
   agent: AgentId;
   model: string;
-  status: "completed" | "failed" | "timeout" | "cancelled";
+  // over_budget: refused by the daily cap before any CLI was spawned.
+  // suspended: refused because the provider's limit was hit (AOG clears it after the reset).
+  // disabled: refused because a person turned the seat off in a config file.
+  status: "completed" | "failed" | "timeout" | "cancelled" | "over_budget" | "suspended" | "disabled";
   duration_ms: number;
   result: string;
   cost: CostInfo;
   changes: CodeChanges | null;
   tests: TestResult | null;
   session: SessionInfo;
+  // Non-fatal notes from the run (e.g. stderr notices, side effects).
+  warnings?: string[];
+  // True when AOG refused the call before spawning any CLI.
+  notSpawned?: boolean;
+  // Set by AgentManager.spawn: what the call asked for.
+  requested?: RequestedRun;
+  // Set by the spawner when its CLI reports what actually ran.
+  ran?: ReportedRun;
+  // Set on over_budget results.
+  budget?: OverBudgetInfo;
+  // Set on a failed call whose error is a provider limit.
+  limit?: ProviderLimitHit;
+  // Set on suspended / disabled refusals.
+  seat?: SeatRefusal;
+}
+
+export type LimitKind = "provider_quota" | "provider_auth";
+
+// A provider limit seen on a failed call (or a free quota check).
+export interface ProviderLimitHit {
+  kind: LimitKind;
+  resets_at: string | null; // from the provider, if it said
+  reset_source: "provider" | null;
+  detail: string;
+}
+
+// Why AOG refused a call for its seat, for messages and callers.
+export interface SeatRefusal {
+  state: "disabled" | "suspended";
+  scope?: "project" | "machine"; // disabled: which file
+  file?: string | null;
+  reason?: LimitKind;
+  since?: string;
+  resets_at?: string;
+  reset_source?: "provider" | "cooldown";
+  recovery?: "waiting for reset" | "probing elsewhere";
 }
 
 // Review output from cross-review
@@ -230,6 +301,10 @@ export interface SpawnOptions {
   allowPermissionBypass?: boolean;
   scopedFiles?: string[];
   readOnlyContext?: string[];
+  // What the call is for, recorded as `tool` in the usage ledger (e.g. "consult").
+  purpose?: string;
+  // Reasoning effort. For codex, AgentManager fills in the config default.
+  effort?: Effort;
 }
 
 // Pipeline template (loaded from YAML)
@@ -267,16 +342,50 @@ export interface PipelineStageConfig {
   output?: string;
 }
 
+export interface HandoffTimeouts {
+  consult: number;
+  consult_xhigh: number; // consult when the call asks for effort: "xhigh"
+  research: number;
+  image: number;
+}
+
 // Configuration
 export interface AogConfig {
   agents: {
     claude?: { enabled: boolean; model?: string; maxTurns?: number; maxBudgetUsd?: number };
-    codex?: { enabled: boolean; model?: string; useNativeMcp?: boolean };
-    gemini?: { enabled: boolean; model?: string };
+    codex?: {
+      enabled: boolean;
+      model?: string;
+      useNativeMcp?: boolean;
+      // Turn off the user's Codex MCP servers for AOG calls (-c mcp_servers.<name>.enabled=false).
+      disable_mcp_servers?: boolean;
+      // Default reasoning effort for codex calls (default "high"), and for
+      // aog_image (default "medium"). xhigh is refused here: only a call can ask for it.
+      effort?: Effort;
+      image_effort?: Effort;
+    };
+    gemini?: {
+      enabled: boolean;
+      model?: string;
+      // Binary behind the "gemini" seat. "agy" (Antigravity CLI) is the default;
+      // "gemini" is the legacy Gemini CLI path.
+      cli?: "agy" | "gemini";
+    };
   };
+  // "subscription" strips provider API keys from every child process so each
+  // CLI bills its own sign-in; "inherit" passes the environment through.
+  billing: BillingMode;
+  // Daily call caps and spacing per agent (src/utils/budget.ts).
+  budget: BudgetConfig;
+  // Provider suspension: cooldown when the provider gives no reset time,
+  // doubled after each failed probe up to the maximum.
+  seats?: { cooldown_minutes?: number; max_cooldown_minutes?: number };
   defaults: {
     chairman: AgentId;
+    // Not read by any code path (kept so older configs still parse).
     timeout: number;
+    // Default timeouts (ms) for the hand-offs; a call's `timeout` wins.
+    timeouts?: Partial<HandoffTimeouts>;
     pipeline: string;
     mode: "council" | "solo";
   };

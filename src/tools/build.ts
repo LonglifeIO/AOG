@@ -51,7 +51,7 @@ export async function handleBuild(
   worktreeManager: WorktreeManager,
   progress?: ProgressReporter
 ): Promise<Record<string, unknown>> {
-  const defaultMode = agentManager.getConfig()?.defaults.mode ?? "council";
+  const defaultMode = agentManager.getConfig()?.defaults.mode ?? "solo";
   const mode = args.mode ?? defaultMode;
 
   if (mode === "solo") {

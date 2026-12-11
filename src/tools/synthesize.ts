@@ -87,7 +87,7 @@ export async function handleSynthesize(
     };
   }
 
-  const defaultMode = agentManager.getConfig()?.defaults.mode ?? "council";
+  const defaultMode = agentManager.getConfig()?.defaults.mode ?? "solo";
   const mode = args.mode ?? defaultMode;
 
   const synthesizeResult =

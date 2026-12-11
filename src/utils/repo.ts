@@ -1,4 +1,4 @@
-import { execa } from "execa";
+import { runCli } from "./cli.js";
 
 /**
  * Verify the project is a git repo with at least one commit.
@@ -6,7 +6,7 @@ import { execa } from "execa";
  * fail-fast with an actionable error before spawning agents.
  */
 export async function ensureCommittableRepo(cwd: string): Promise<void> {
-  const { exitCode: hasRepo } = await execa("git", ["rev-parse", "--git-dir"], {
+  const { exitCode: hasRepo } = await runCli("git", ["rev-parse", "--git-dir"], {
     cwd,
     reject: false,
   });
@@ -16,7 +16,7 @@ export async function ensureCommittableRepo(cwd: string): Promise<void> {
     );
   }
 
-  const { exitCode: hasCommit } = await execa("git", ["rev-parse", "HEAD"], {
+  const { exitCode: hasCommit } = await runCli("git", ["rev-parse", "HEAD"], {
     cwd,
     reject: false,
   });

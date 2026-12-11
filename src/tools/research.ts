@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join, isAbsolute, dirname } from "node:path";
 import type { AgentManager } from "../agents/manager.js";
 import type { WorktreeManager } from "../worktree/manager.js";
@@ -9,6 +9,8 @@ import { runCouncilPipeline } from "../council/pipeline.js";
 import { saveSession } from "../utils/session.js";
 import { resolveTask } from "../utils/task-file.js";
 import { noticeOnce } from "../utils/notices.js";
+import { handoffTimeouts } from "../utils/config.js";
+import { extractSummary, extractUrls, resultFailure, runLabels, summaryInstruction, unavailableFailure } from "./handoff.js";
 
 interface ResearchArgs {
   question?: string;
@@ -37,10 +39,10 @@ interface ResearchArgs {
 /**
  * aog_research — investigate a question and write structured findings.
  *
- * Council by default: every available CLI researches independently in
- * parallel worktrees, cross-reviews anonymized markdown, and a chairman
- * (Claude default) merges the strongest single document. Pass
- * `mode: "solo"` to use a single agent (Gemini default for 1M context).
+ * Solo by default (switchboard): one web-grounded call to gemini via agy;
+ * AOG writes research/{slug}.md. Pass `mode: "council"` for the council
+ * path: every available CLI researches in parallel worktrees, cross-reviews,
+ * and a chairman merges one document.
  */
 export async function handleResearch(
   args: ResearchArgs,
@@ -48,7 +50,7 @@ export async function handleResearch(
   worktreeManager: WorktreeManager,
   progress?: ProgressReporter
 ): Promise<Record<string, unknown>> {
-  const defaultMode = agentManager.getConfig()?.defaults.mode ?? "council";
+  const defaultMode = agentManager.getConfig()?.defaults.mode ?? "solo";
   const mode = args.mode ?? defaultMode;
 
   if (mode === "solo") {
@@ -137,6 +139,13 @@ async function runCouncilResearch(
   };
 }
 
+/**
+ * Solo research (switchboard default): one read-only, web-grounded call —
+ * gemini via agy unless `agent` says otherwise. The agent replies in text;
+ * AOG writes research/{slug}.md itself, with a Sources section.
+ * No silent fallback to another agent: if agy is missing or signed out the
+ * call fails fast with a one-line reason.
+ */
 async function runSoloResearch(
   args: ResearchArgs,
   agentManager: AgentManager,
@@ -150,16 +159,52 @@ async function runSoloResearch(
     throw new Error("aog_research requires a `question` or `task_file`.");
   }
 
-  const agent = args.agent ?? (agentManager.isAvailable("gemini") ? "gemini" : "claude");
-  if (!agentManager.isAvailable(agent)) {
-    throw new Error(`Agent ${agent} is not available (CLI not installed)`);
+  const agent: AgentId = args.agent ?? "gemini";
+  const unavailable = unavailableFailure(agent, agentManager);
+  if (unavailable) return { taskId, mode: "solo", ...unavailable };
+
+  // Preflight for agy: `agy usage --json` (no model call) catches a
+  // signed-out CLI or an exhausted Gemini quota before spending anything.
+  // If the output can't be read (format change, timeout), go ahead.
+  // A seat turned off by hand skips it: spawn() refuses with the reason.
+  if (agent === "gemini" && !agentManager.disabledBy?.(agent)) {
+    const quota = await agentManager.geminiQuota();
+    if (quota && !quota.ok && quota.kind !== "unknown") {
+      return { taskId, mode: "solo", status: "failed", agent, error: quota.error, duration_ms: 0 };
+    }
+    if (quota && !quota.ok) {
+      noticeOnce(
+        "agy-usage-unreadable",
+        `[aog] Could not read \`agy usage --json\` (${quota.error}); skipping the quota check and calling agy anyway.`
+      );
+    }
+    if (quota?.ok && quota.exhausted) {
+      const b = quota.exhausted;
+      // Tell every AOG server on the machine, so none calls before the reset.
+      await agentManager
+        .noteProviderLimit?.(agent, {
+          kind: "provider_quota",
+          resets_at: b.reset_time,
+          reset_source: b.reset_time ? "provider" : null,
+          detail: `agy usage: Gemini ${b.window || b.id} limit at 0%`,
+        })
+        .catch(() => {});
+      return {
+        taskId,
+        mode: "solo",
+        status: "failed",
+        agent,
+        error: `agy quota exhausted: Gemini ${b.window || b.id} limit at 0%${b.reset_time ? `, resets ${b.reset_time}` : ""}. Not called.`,
+        duration_ms: 0,
+      };
+    }
   }
 
   const outputPath = args.output_path ?? `research/${slugify(question)}.md`;
   const absoluteOutput = isAbsolute(outputPath) ? outputPath : join(projectRoot, outputPath);
-  await mkdir(dirname(absoluteOutput), { recursive: true });
 
-  const prompt = buildResearchPrompt(question, outputPath, args.scope_paths);
+  // agy runs in an empty scratch folder, so repo scope paths mean nothing to it.
+  const prompt = buildSoloResearchPrompt(question, agent === "gemini" ? undefined : args.scope_paths);
 
   if (progress) {
     await progress.notify(`${agent} researching → ${outputPath}`, "research", agent);
@@ -173,33 +218,113 @@ async function runSoloResearch(
       model: args.model,
       maxTurns: args.max_turns ?? 20,
       maxBudgetUsd: args.max_budget_usd,
-      timeout: args.timeout ?? 600_000,
-      allowPermissionBypass: true,
+      // One attempt, never retried (default 30 min; config defaults.timeouts.research).
+      timeout: args.timeout ?? handoffTimeouts(agentManager.getConfig?.()).research,
+      readOnly: true,
+      allowPermissionBypass: false,
+      purpose: "research",
     });
 
   const result = progress ? await progress.withHeartbeat(agent, "research", spawnFn) : await spawnFn();
 
   const sessionPath = `.aog/sessions/${taskId}.json`;
+  const labels = runLabels(result);
   await saveSession(taskId, {
     mode: "solo",
     operation: "research",
     agent,
     question,
     output_path: outputPath,
-    scope_paths: args.scope_paths,
+    model: labels.model,
+    effort: labels.effort,
     fullResult: result,
   });
+
+  if (result.status !== "completed") {
+    return { taskId, mode: "solo", ...resultFailure(result), session_path: sessionPath };
+  }
+
+  const { body, summary } = extractSummary(result.result, 5);
+  const sources = extractUrls(body);
+  const warnings = [...(result.warnings ?? [])];
+  if (sources.length === 0) warnings.push("No source URLs in the answer.");
+
+  await mkdir(dirname(absoluteOutput), { recursive: true });
+  await writeFile(
+    absoluteOutput,
+    renderResearchDoc({
+      question,
+      agent,
+      binary: agentManager.binaryFor(agent),
+      body,
+      summary,
+      sources,
+      day: new Date().toISOString().slice(0, 10),
+    }),
+    "utf-8"
+  );
 
   return {
     taskId,
     mode: "solo",
-    status: result.status,
-    summary: `${agent} researched in ${(result.duration_ms / 1000).toFixed(1)}s → ${outputPath}`,
+    status: "completed",
     agent,
+    model: labels.model,
     output_path: outputPath,
+    summary,
+    sources: sources.length,
     duration_ms: result.duration_ms,
-    session_path: sessionPath,
+    ...(warnings.length ? { warnings } : {}),
   };
+}
+
+export function buildSoloResearchPrompt(question: string, scopePaths?: string[]): string {
+  const scopeBlock =
+    scopePaths && scopePaths.length > 0
+      ? `\n## Scope (constrain reading to these paths)\n${scopePaths.map((p) => `- ${p}`).join("\n")}\n`
+      : "";
+
+  return `Research this question using current web sources. Do not create, edit or delete any files; reply in text only.
+
+## Question
+${question}
+${scopeBlock}
+## Format (markdown)
+- Start with the direct answer in a short paragraph.
+- Then "## Findings": the key points, each with an inline citation like [1].
+- Then "## Sources": a numbered list of the URLs you actually used, matching the citations.
+- Say plainly where sources disagree or where you could not verify something.
+
+${summaryInstruction(5)}`;
+}
+
+export function renderResearchDoc(opts: {
+  question: string;
+  agent: AgentId;
+  binary: string;
+  body: string;
+  summary: string[];
+  sources: string[];
+  day: string;
+}): string {
+  const via = opts.binary !== opts.agent ? ` via ${opts.binary}` : "";
+  const parts = [
+    `# ${opts.question.split(/\r?\n/)[0].trim()}`,
+    "",
+    `_Researched by ${opts.agent}${via} on ${opts.day} (aog_research, solo)._`,
+    "",
+    "## Summary",
+    "",
+    ...opts.summary.map((l) => `- ${l}`),
+    "",
+    opts.body.trim(),
+  ];
+  if (!/^#{1,6}\s*sources\b/im.test(opts.body)) {
+    parts.push("", "## Sources", "");
+    if (opts.sources.length) parts.push(...opts.sources.map((u, i) => `${i + 1}. ${u}`));
+    else parts.push("_No sources cited._");
+  }
+  return parts.join("\n") + "\n";
 }
 
 function buildResearchPrompt(question: string, outputPath: string, scopePaths?: string[]): string {

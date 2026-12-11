@@ -1,0 +1,4 @@
+{"type": "thread.started", "thread_id": "01a25fa0-0000-7000-8000-00000000c0de"}
+{"type": "turn.started"}
+{"type": "error", "message": "You've hit your usage limit. Upgrade to Pro or try again later."}
+{"type": "turn.failed", "error": {"message": "You've hit your usage limit. Upgrade to Pro or try again later."}}
