@@ -8,19 +8,19 @@
     "aog": "./dist/index.js"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
     "test": "vitest",
     "test:run": "vitest run",
     "lint": "tsc --noEmit",
-    "clean": "rm -rf dist",
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.18.0",
     "execa": "^9.5.0",
-    "simple-git": "^3.27.0",
+    "simple-git": "^4.3.0",
     "tree-kill": "^1.2.2",
     "yaml": "^2.7.0",
     "zod": "^3.24.0"
@@ -29,7 +29,7 @@
     "@types/node": "^22.0.0",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
-    "vitest": "^3.0.0"
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=20.0.0"

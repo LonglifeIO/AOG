@@ -1,0 +1,2 @@
+{"timestamp": "2026-12-10T11:04:51.984Z", "type": "session_meta", "payload": {"id": "01a25fa0-9d23-75a2-a1f6-a901878b527b", "cli_version": "0.174.0"}}
+{"timestamp": "2026-12-10T11:04:53.850Z", "type": "turn_context", "payload": {"turn_id": "01a25fa0-a00c-7f90-b3b5-22d8b1b6179d", "model": "gpt-6.2-astra", "effort": "xhigh"}}
