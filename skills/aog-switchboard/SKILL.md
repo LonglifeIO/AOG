@@ -34,6 +34,14 @@ by name.
   the user the one-line reason and carry on yourself. Do not call it again.
   For `over_budget`, say which cap and when it resets (both are in the
   reason).
+- **`suspended` or `disabled`: the seat is closed.** Tell the user the reason
+  in one line and do the work yourself.
+  - `suspended`: the provider reported a usage limit or a sign-in failure.
+    Say when it resets (it's in the reason). Don't call that agent again
+    before then; AOG reopens the seat by itself afterwards.
+  - `disabled`: the user turned the seat off in a config file (named in the
+    reason). Don't call that agent until they turn it back on.
+  - Never edit AOG's config files or `seats.json` to reopen a seat.
 - **Ask, don't assume, for anything costly.** If you think a hand-off would
   help but it is not clearly one of the cases above, ask in one line.
 - **Give the other model what it needs in one go.** For `aog_consult`, put the

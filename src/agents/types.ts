@@ -119,7 +119,9 @@ export interface AgentResult {
   agent: AgentId;
   model: string;
   // over_budget: refused by the daily cap before any CLI was spawned.
-  status: "completed" | "failed" | "timeout" | "cancelled" | "over_budget";
+  // suspended: refused because the provider's limit was hit (AOG clears it after the reset).
+  // disabled: refused because a person turned the seat off in a config file.
+  status: "completed" | "failed" | "timeout" | "cancelled" | "over_budget" | "suspended" | "disabled";
   duration_ms: number;
   result: string;
   cost: CostInfo;
@@ -136,6 +138,32 @@ export interface AgentResult {
   ran?: ReportedRun;
   // Set on over_budget results.
   budget?: OverBudgetInfo;
+  // Set on a failed call whose error is a provider limit.
+  limit?: ProviderLimitHit;
+  // Set on suspended / disabled refusals.
+  seat?: SeatRefusal;
+}
+
+export type LimitKind = "provider_quota" | "provider_auth";
+
+// A provider limit seen on a failed call (or a free quota check).
+export interface ProviderLimitHit {
+  kind: LimitKind;
+  resets_at: string | null; // from the provider, if it said
+  reset_source: "provider" | null;
+  detail: string;
+}
+
+// Why AOG refused a call for its seat, for messages and callers.
+export interface SeatRefusal {
+  state: "disabled" | "suspended";
+  scope?: "project" | "machine"; // disabled: which file
+  file?: string | null;
+  reason?: LimitKind;
+  since?: string;
+  resets_at?: string;
+  reset_source?: "provider" | "cooldown";
+  recovery?: "waiting for reset" | "probing elsewhere";
 }
 
 // Review output from cross-review
@@ -349,6 +377,9 @@ export interface AogConfig {
   billing: BillingMode;
   // Daily call caps and spacing per agent (src/utils/budget.ts).
   budget: BudgetConfig;
+  // Provider suspension: cooldown when the provider gives no reset time,
+  // doubled after each failed probe up to the maximum.
+  seats?: { cooldown_minutes?: number; max_cooldown_minutes?: number };
   defaults: {
     chairman: AgentId;
     // Not read by any code path (kept so older configs still parse).

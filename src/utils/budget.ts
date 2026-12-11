@@ -85,7 +85,8 @@ export function resolveBudget(cfg: BudgetConfig = {}, origin: string | null = nu
 export type UsageStatus = AgentResult["status"] | "refused";
 
 export interface UsageEvent {
-  event: "start" | "finish" | "over_budget";
+  // suspended / disabled: refused by seat state before spawning; never counted.
+  event: "start" | "finish" | "over_budget" | "suspended" | "disabled";
   call_id: string;
   ts: string; // ISO time of this event
   day: string; // local YYYY-MM-DD of the call's start
@@ -100,7 +101,8 @@ export interface UsageEvent {
   task_id: string;
   duration_ms: number; // 0 on start / over_budget
   waited_ms?: number; // start: spacing wait before the call
-  status?: UsageStatus; // finish / over_budget
+  status?: UsageStatus; // finish / over_budget / suspended / disabled
+  error_kind?: string | null; // finish: provider_quota / provider_auth when the failure was a provider limit
   tokens_in?: number | null;
   tokens_out?: number | null;
 }
@@ -151,7 +153,7 @@ export function nextLocalMidnight(ms: number): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
 }
 
-function formatMinutes(min: number): string {
+export function formatMinutes(min: number): string {
   const h = Math.floor(min / 60);
   const m = min % 60;
   return h ? `${h}h ${m}m` : `${m}m`;
@@ -314,6 +316,7 @@ export class UsageLedger {
           effort_reported: result?.ran?.effort ?? null,
           duration_ms: end - start,
           status,
+          error_kind: result?.limit?.kind ?? null,
           tokens_in: result?.cost.tokens_in ?? null,
           tokens_out: result?.cost.tokens_out ?? null,
         });
@@ -329,6 +332,30 @@ export class UsageLedger {
       await finish(result.notSpawned ? "refused" : result.status, result);
       return result;
     });
+  }
+
+  /** Log a call refused by seat state (suspended or disabled). Never counts against a cap. */
+  async logRefusal(
+    agent: AgentId,
+    meta: { binary: string; purpose: string; options: SpawnOptions },
+    kind: "suspended" | "disabled"
+  ): Promise<void> {
+    const now = this.clock.now();
+    await this.append({
+      event: kind,
+      call_id: randomUUID(),
+      ts: new Date(now).toISOString(),
+      day: localDay(now),
+      project: this.project,
+      agent,
+      binary: meta.binary,
+      tool: meta.purpose,
+      model: meta.options.model ?? "default",
+      effort: meta.options.effort ?? null,
+      task_id: meta.options.taskId,
+      duration_ms: 0,
+      status: kind,
+    }).catch(() => {});
   }
 
   async summary(): Promise<{

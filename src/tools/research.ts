@@ -166,7 +166,8 @@ async function runSoloResearch(
   // Preflight for agy: `agy usage --json` (no model call) catches a
   // signed-out CLI or an exhausted Gemini quota before spending anything.
   // If the output can't be read (format change, timeout), go ahead.
-  if (agent === "gemini") {
+  // A seat turned off by hand skips it: spawn() refuses with the reason.
+  if (agent === "gemini" && !agentManager.disabledBy?.(agent)) {
     const quota = await agentManager.geminiQuota();
     if (quota && !quota.ok && quota.kind !== "unknown") {
       return { taskId, mode: "solo", status: "failed", agent, error: quota.error, duration_ms: 0 };
@@ -179,6 +180,15 @@ async function runSoloResearch(
     }
     if (quota?.ok && quota.exhausted) {
       const b = quota.exhausted;
+      // Tell every AOG server on the machine, so none calls before the reset.
+      await agentManager
+        .noteProviderLimit?.(agent, {
+          kind: "provider_quota",
+          resets_at: b.reset_time,
+          reset_source: b.reset_time ? "provider" : null,
+          detail: `agy usage: Gemini ${b.window || b.id} limit at 0%`,
+        })
+        .catch(() => {});
       return {
         taskId,
         mode: "solo",
