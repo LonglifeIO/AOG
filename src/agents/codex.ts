@@ -1,10 +1,11 @@
 import { createReadStream } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { EFFORT_LEVELS, type AgentSpawner, type AgentResult, type SpawnOptions, type CostInfo, type SessionInfo } from "./types.js";
 import { detectCli, runCli } from "../utils/cli.js";
+import { classifyLimitText } from "../utils/limits.js";
 
 export function codexHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.CODEX_HOME && env.CODEX_HOME.trim() ? env.CODEX_HOME : join(homedir(), ".codex");
@@ -85,6 +86,103 @@ function turnContextInfo(line: string): { model: string | null; effort: string |
     const model = typeof e.payload.model === "string" ? e.payload.model : null;
     const effort = typeof e.payload.effort === "string" ? e.payload.effort : null;
     return model || effort ? { model, effort } : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface LimitWindow {
+  used_percent: number;
+  window_minutes: number | null;
+  resets_at: string | null; // ISO (the rollout gives epoch seconds)
+}
+
+export interface CodexRateLimits {
+  primary: LimitWindow | null; // the 5-hour window on ChatGPT plans
+  secondary: LimitWindow | null; // the weekly window
+  plan_type: string | null;
+  reached: string | null; // rate_limit_reached_type; null even at 100% in every rollout seen so far
+}
+
+function limitWindow(w: unknown): LimitWindow | null {
+  if (!w || typeof w !== "object") return null;
+  const o = w as Record<string, unknown>;
+  if (typeof o.used_percent !== "number") return null;
+  return {
+    used_percent: o.used_percent,
+    window_minutes: typeof o.window_minutes === "number" ? o.window_minutes : null,
+    resets_at: typeof o.resets_at === "number" ? new Date(o.resets_at * 1000).toISOString() : null,
+  };
+}
+
+/**
+ * The last `rate_limits` in a rollout (event_msg / token_count). Reads only
+ * the limit fields: windows, plan type, reached type.
+ */
+export function parseRolloutRateLimits(text: string): CodexRateLimits | null {
+  let last: CodexRateLimits | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.includes("rate_limits")) continue;
+    try {
+      const rl = JSON.parse(line)?.payload?.rate_limits;
+      if (!rl || typeof rl !== "object") continue;
+      last = {
+        primary: limitWindow(rl.primary),
+        secondary: limitWindow(rl.secondary),
+        plan_type: typeof rl.plan_type === "string" ? rl.plan_type : null,
+        reached: typeof rl.rate_limit_reached_type === "string" ? rl.rate_limit_reached_type : null,
+      };
+    } catch {
+      // skip
+    }
+  }
+  return last;
+}
+
+/** When a full window frees up: the latest reset among windows at 100% or more; null if none is full. */
+export function codexLimitResets(rl: CodexRateLimits): string | null {
+  const full = [rl.primary, rl.secondary].filter((w): w is LimitWindow => !!w && w.used_percent >= 100 && !!w.resets_at);
+  if (full.length === 0) return null;
+  return full.map((w) => w.resets_at!).sort().at(-1)!;
+}
+
+/** Limit windows from the rollout of this call's own thread. Best effort: null on any problem. */
+export async function readCodexRateLimits(home: string, threadId: string, times: number[]): Promise<CodexRateLimits | null> {
+  if (!/^[A-Za-z0-9-]+$/.test(threadId)) return null;
+  try {
+    for (const dir of dayDirs(home, times)) {
+      const names = await readdir(dir).catch(() => [] as string[]);
+      const name = names.find((n) => n.startsWith("rollout-") && n.endsWith(`-${threadId}.jsonl`));
+      if (name) return parseRolloutRateLimits(await readFile(join(dir, name), "utf-8"));
+    }
+  } catch {
+    // best effort
+  }
+  return null;
+}
+
+/**
+ * Account-level limit windows from the newest rollout on this machine (any
+ * thread: AOG's, another session's, interactive use), for display in
+ * aog_usage. Reads only the rate_limits fields. Never used to block or
+ * clear a seat.
+ */
+export async function latestCodexRateLimits(
+  home: string,
+  now: number
+): Promise<{ limits: CodexRateLimits; file_mtime: number } | null> {
+  try {
+    let newest: { path: string; mtime: number } | null = null;
+    for (const dir of dayDirs(home, [now, now - 86_400_000])) {
+      for (const n of await readdir(dir).catch(() => [] as string[])) {
+        if (!n.startsWith("rollout-") || !n.endsWith(".jsonl")) continue;
+        const s = await stat(join(dir, n)).catch(() => null);
+        if (s && (!newest || s.mtimeMs > newest.mtime)) newest = { path: join(dir, n), mtime: s.mtimeMs };
+      }
+    }
+    if (!newest) return null;
+    const limits = parseRolloutRateLimits(await readFile(newest.path, "utf-8"));
+    return limits ? { limits, file_mtime: newest.mtime } : null;
   } catch {
     return null;
   }
@@ -296,8 +394,9 @@ export class CodexSpawner implements AgentSpawner {
     });
   }
 
-  /** Stamp the model and effort codex reports for this call's thread. Never throws. */
+  /** Stamp the model and effort codex reports for this call's thread, and any provider limit. Never throws. */
   private async withRunInfo(result: AgentResult, times: number[]): Promise<AgentResult> {
+    result = await this.withLimit(result, times);
     if (!result.session.resumable) {
       return { ...result, ran: { model: null, effort: null, source: "not reported: codex gave no thread id" } };
     }
@@ -309,6 +408,24 @@ export class CodexSpawner implements AgentSpawner {
       ...result,
       model: info.model ?? result.model,
       ran: { model: info.model, effort: info.effort, source: "codex rollout turn_context" },
+    };
+  }
+
+  /**
+   * A failed call whose error text is a provider limit gets `limit`, with
+   * the reset time from its own rollout's full windows when there is one.
+   * Codex's limit error text has not been seen live yet (the fixture is
+   * synthetic); a call served at 100% is not a failure and is not tagged.
+   */
+  private async withLimit(result: AgentResult, times: number[]): Promise<AgentResult> {
+    if (result.status !== "failed") return result;
+    const kind = classifyLimitText(result.result);
+    if (!kind) return result;
+    const rl = result.session.resumable ? await readCodexRateLimits(this.home(), result.session.id, times).catch(() => null) : null;
+    const resets = rl ? codexLimitResets(rl) : null;
+    return {
+      ...result,
+      limit: { kind, resets_at: resets, reset_source: resets ? "provider" : null, detail: firstLine(result.result) },
     };
   }
 

@@ -59,6 +59,22 @@ MCP Client (Claude Code)
   `turn_context`, claude's `modelUsage`; agy reports nothing). The codex
   rollout read is best-effort, limited to AOG's own thread, and never fails
   a call.
+- **Seats (ADR-017).** Before caps, `AgentManager.spawn` checks the seat:
+  - **Disabled by hand:** `agents.<id>.enabled: false` in the project config
+    or `$AOG_HOME/config.yaml` (machine-wide; only that key is read). AOG
+    reads these files and never writes them. No code path may re-enable a
+    seat.
+  - **Suspended:** a failed call whose error is a provider limit
+    (`utils/limits.ts`; codex adds the reset from its own rollout's
+    `rate_limits`) suspends the seat in `$AOG_HOME/seats.json`
+    (`utils/seats.ts`, own lock file, atomic writes). The reset is the
+    provider's, else `seats.cooldown_minutes` (60), doubled per failed probe
+    up to `max_cooldown_minutes` (1440).
+  - **Recovery:** after the reset, gemini checks `agy usage` first; otherwise
+    one real call probes, under a machine-wide lease. Success clears it.
+  - `seats.json` holds automatic state only and fails open when unreadable.
+    Refusals log one non-counting ledger event; provider-limit failures
+    count and carry `error_kind`.
 - **Hand-off timeouts** come from `defaults.timeouts` (consult 20 min, 30 at
   xhigh; research 30 min; image 10 min). No retries. Council-internal
   timeouts are unchanged.
@@ -81,7 +97,8 @@ MCP Client (Claude Code)
 - **Git worktrees** isolate council agents. **File-based state** lives in
   the project's `.aog/` (sessions). The usage ledger is machine-wide:
   `~/.aog/usage.jsonl`, or `$AOG_HOME`. Tests must set `AOG_HOME` to a
-  temp dir before constructing an `AgentManager`.
+  temp dir before constructing an `AgentManager` (or pass `{ home, clock }`
+  and stub `geminiQuota`, so no live `agy usage` runs).
 
 ## Project Structure
 
@@ -96,6 +113,8 @@ MCP Client (Claude Code)
     and `delegate.ts` (solo helper).
 - `src/utils/budget.ts`: presets, `UsageLedger`, cap sources, over-budget
   results (cap, source, pool, reset time).
+- `src/utils/seats.ts` (`SeatStore`, `seats.json`) and `src/utils/limits.ts`
+  (provider-limit text classifier).
 - `src/utils/cli.ts`: `resolveCli`, `detectCli`, `runCli`, `runShell`,
   `childEnv`, billing mode.
 - `src/utils/config.ts`: `aog.config.yaml` loader (`loadConfigDetailed`
@@ -124,7 +143,7 @@ npm run test:run   # vitest; fixtures only, no live CLI calls
 | `aog_consult` | Read-only second opinion (codex default, effort high). `model` / `effort` per call. Answer + 3-line summary + model/effort that ran. |
 | `aog_research` | Solo: agy web research; AOG writes `research/{slug}.md`. Path + 5-line summary. `mode: "council"` for council. |
 | `aog_image` | Codex built-in image tool → `out_path`. |
-| `aog_usage` | Today's calls per agent vs. caps in force, each cap's source, config file in force. No model call. |
+| `aog_usage` | Today's calls per agent vs. caps in force, each cap's source, config file in force, seat states, codex limit windows (newest rollout). No model call. |
 | `aog_build` | Solo: one claude call. `mode: "council"` for the council. |
 | `aog_synthesize` | Research → plan (claude). `then_build: true` chains into `aog_build`. |
 | `aog_pipeline` | Named multi-stage YAML pipeline. |

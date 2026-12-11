@@ -56,6 +56,33 @@ describe("CodexSpawner records what ran", () => {
     expect(execArgs).toEqual(buildCodexArgs({ prompt: "q", cwd: home, taskId: "t", readOnly: true, effort: "xhigh" }));
   });
 
+  it("tags a usage-limit failure with the reset time from its own rollout (synthetic error, live limits)", async () => {
+    const limited = "01a25fa0-0000-7000-8000-00000000c0de"; // thread id in the synthetic fixture
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const dir = join(home, "sessions", String(now.getFullYear()), pad(now.getMonth() + 1), pad(now.getDate()));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `rollout-x-${limited}.jsonl`), readFileSync(join(here, "fixtures", "codex-rollout-limits.jsonl"), "utf-8"));
+    const failed = readFileSync(join(here, "fixtures", "synthetic-codex-usage-limit.jsonl"), "utf-8");
+    runCli.mockImplementation(async (_bin: string, args: string[]) =>
+      args[0] === "mcp" ? { stdout: "[]", exitCode: 0 } : { stdout: failed, stderr: "", exitCode: 1 }
+    );
+
+    const r = await new TestCodex().spawn({ prompt: "q", cwd: home, taskId: "t", readOnly: true });
+    expect(r.status).toBe("failed");
+    expect(r.limit).toMatchObject({
+      kind: "provider_quota",
+      resets_at: new Date(1796918176 * 1000).toISOString(), // the 5 h window at 100%
+      reset_source: "provider",
+    });
+    expect(r.limit?.detail).toMatch(/usage limit/);
+
+    // No rollout: still tagged, with no reset time (the manager falls back to a cooldown).
+    rmSync(join(dir, `rollout-x-${limited}.jsonl`));
+    const bare = await new TestCodex().spawn({ prompt: "q", cwd: home, taskId: "t", readOnly: true });
+    expect(bare.limit).toMatchObject({ kind: "provider_quota", resets_at: null, reset_source: null });
+  });
+
   it("without a rollout the call still succeeds and says the model was not reported", async () => {
     const r = await new TestCodex().spawn({ prompt: "q", cwd: home, taskId: "t", readOnly: true });
     expect(r.status).toBe("completed");

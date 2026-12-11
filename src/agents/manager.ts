@@ -1,15 +1,62 @@
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { join, relative } from "node:path";
-import { EFFORT_LEVELS, type AgentSpawner, type AgentId, type AgentResult, type SpawnOptions, type AogConfig, type Effort } from "./types.js";
+import { parse as parseYaml } from "yaml";
+import {
+  EFFORT_LEVELS,
+  type AgentSpawner,
+  type AgentId,
+  type AgentResult,
+  type SpawnOptions,
+  type AogConfig,
+  type Effort,
+  type ProviderLimitHit,
+  type SeatRefusal,
+} from "./types.js";
 import { ClaudeSpawner } from "./claude.js";
-import { CodexSpawner } from "./codex.js";
+import { CodexSpawner, codexHome, latestCodexRateLimits, type CodexRateLimits } from "./codex.js";
 import { GeminiSpawner } from "./gemini.js";
 import { AgySpawner, type AgyQuota } from "./agy.js";
 import { DEFAULT_CONFIG, findConfigFile, loadConfigDetailed } from "../utils/config.js";
 import { noticeOnce } from "../utils/notices.js";
 import { setBillingMode } from "../utils/cli.js";
-import { UsageLedger, resolveBudget, defaultLedgerDir } from "../utils/budget.js";
+import { UsageLedger, resolveBudget, defaultLedgerDir, formatMinutes, type Clock } from "../utils/budget.js";
+import { classifyLimitText } from "../utils/limits.js";
+import { SeatStore, type SeatRecord } from "../utils/seats.js";
+
+const MIN = 60_000;
+const AGENT_IDS: AgentId[] = ["claude", "codex", "gemini"];
+const realClock: Clock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
+
+/** Cooldown when the provider gives no reset time; doubled per failed probe up to the max. */
+export const DEFAULT_COOLDOWN_MINUTES = 60;
+export const DEFAULT_MAX_COOLDOWN_MINUTES = 1440;
+
+/** "YYYY-MM-DD HH:MM" in local time. */
+export const localTime = (iso: string) => {
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+/** One agent's seat as aog_usage shows it. */
+export interface SeatView {
+  state: "ok" | "disabled" | "suspended";
+  scope?: "project" | "machine";
+  file?: string | null;
+  reason?: string;
+  detail?: string;
+  since?: string;
+  resets_at?: string;
+  reset_source?: string;
+  cooldown_minutes?: number;
+  strikes?: number;
+  minutes_left?: number; // until resets_at; 0 once it has passed
+  recovery?: string;
+  last_check?: string | null;
+  last_check_result?: string | null;
+}
 
 /** Codex effort defaults when config says nothing. xhigh is never a default. */
 export const DEFAULT_CODEX_EFFORT: Effort = "high";
@@ -61,12 +108,24 @@ export class AgentManager {
   private geminiCli: "agy" | "gemini" = "agy";
   private codexEffort: Effort = DEFAULT_CODEX_EFFORT;
   private codexImageEffort: Effort = DEFAULT_CODEX_IMAGE_EFFORT;
+  // Machine-wide manual disables: $AOG_HOME/config.yaml, agents.<id>.enabled: false.
+  private machineConfigPath: string;
+  private machineDisabled = new Set<AgentId>();
+  private machineFingerprint: string | null = null;
+  private machineError: string | null = null;
+  private clock: Clock;
   readonly ledger: UsageLedger;
+  readonly seats: SeatStore;
 
-  constructor(private projectRoot: string) {
+  constructor(private projectRoot: string, opts: { clock?: Clock; home?: string } = {}) {
     this.stateDir = join(projectRoot, ".aog");
+    const home = opts.home ?? defaultLedgerDir();
+    this.clock = opts.clock ?? realClock;
     // One machine-wide ledger ($AOG_HOME or ~/.aog), entries tagged with this project.
-    this.ledger = new UsageLedger(defaultLedgerDir(), resolveBudget(), undefined, projectRoot);
+    this.ledger = new UsageLedger(home, resolveBudget(), this.clock, projectRoot);
+    // Machine-wide seat state shared by every AOG server (provider suspensions only).
+    this.seats = new SeatStore(home);
+    this.machineConfigPath = join(home, "config.yaml");
     this.spawners.set("claude", new ClaudeSpawner());
     this.spawners.set("codex", new CodexSpawner());
     this.spawners.set("gemini", new AgySpawner());
@@ -96,6 +155,7 @@ export class AgentManager {
   }
 
   private async reloadIfChanged(): Promise<void> {
+    await this.reloadMachineIfChanged();
     const found = await findConfigFile(this.projectRoot);
     const fingerprint = found ? `${found.path}|${found.mtimeMs}|${found.size}` : "none";
     if (fingerprint === this.configFingerprint) return;
@@ -119,6 +179,40 @@ export class AgentManager {
     if (!first) console.error(`[aog] Config re-read: ${loaded.path ?? "no config file, built-in defaults"}`);
     // A different binary behind the gemini seat needs a fresh --version probe.
     if (this.detected && this.geminiCli !== geminiBefore) await this.detectAvailableCLIs();
+  }
+
+  /**
+   * $AOG_HOME/config.yaml: machine-wide manual disables (agents.<id>.enabled:
+   * false). Only that key is read. A person edits it; AOG never writes it.
+   * An invalid file keeps the last good set of disables.
+   */
+  private async reloadMachineIfChanged(): Promise<void> {
+    const s = await stat(this.machineConfigPath).catch(() => null);
+    const fingerprint = s?.isFile() ? `${s.mtimeMs}|${s.size}` : "none";
+    if (fingerprint === this.machineFingerprint) return;
+    this.machineFingerprint = fingerprint;
+    if (fingerprint === "none") {
+      this.machineDisabled = new Set();
+      this.machineError = null;
+      return;
+    }
+    try {
+      const parsed = (parseYaml(await readFile(this.machineConfigPath, "utf-8")) ?? {}) as { agents?: Record<string, { enabled?: unknown }> };
+      const off = new Set<AgentId>();
+      for (const a of AGENT_IDS) if (parsed?.agents?.[a]?.enabled === false) off.add(a);
+      this.machineDisabled = off;
+      this.machineError = null;
+    } catch (error) {
+      this.machineError = `invalid ${this.machineConfigPath}: ${(error as Error).message.split("\n")[0]}; keeping the last good machine-wide disables.`;
+      console.error(`[aog] ${this.machineError}`);
+    }
+  }
+
+  /** A seat a person turned off: project config first, then the machine-wide file. Never set or cleared by AOG. */
+  disabledBy(agent: AgentId): { scope: "project" | "machine"; file: string | null } | null {
+    if (this.config?.agents[agent]?.enabled === false) return { scope: "project", file: this.configPath };
+    if (this.machineDisabled.has(agent)) return { scope: "machine", file: this.machineConfigPath };
+    return null;
   }
 
   private useConfig(config: AogConfig, path: string | null): void {
@@ -235,14 +329,9 @@ export class AgentManager {
       allowPermissionBypass: options.allowPermissionBypass ?? this.config?.security.allow_permission_bypass ?? true,
     };
 
-    // Every call goes through the ledger: daily cap, spacing, usage log.
     const binary = this.binaryFor(agent);
-    const result = await this.ledger.run(
-      agent,
-      { binary, purpose: options.purpose ?? "task", options: spawnOptions },
-      () => spawner.spawn(spawnOptions)
-    );
-    return {
+    const meta = { binary, purpose: options.purpose ?? "task", options: spawnOptions };
+    const stamp = (result: AgentResult): AgentResult => ({
       ...result,
       requested: { model: options.model ?? null, effort: effort ?? null },
       ran: result.ran ?? {
@@ -250,6 +339,223 @@ export class AgentManager {
         effort: null,
         source: result.notSpawned ? "not run" : `not reported by ${binary}`,
       },
+    });
+
+    // 1. A seat a person turned off. Checked first; AOG never changes it.
+    const off = this.disabledBy(agent);
+    if (off) {
+      await this.ledger.logRefusal(agent, meta, "disabled");
+      return stamp(this.refusal(agent, spawnOptions, "disabled", {
+        state: "disabled",
+        scope: off.scope,
+        file: off.file,
+      }, `${agent} is disabled by hand: agents.${agent}.enabled: false in ${off.file ?? "the project config"} (${off.scope} scope). ` +
+        `AOG never re-enables a seat; edit that file to turn it back on. Not called.`));
+    }
+
+    // 2. Provider suspension (machine-wide): refuse before the reset; after
+    //    it, a free check or exactly one probe call across all AOG servers.
+    const callId = randomUUID();
+    const leaseMs = (spawnOptions.timeout ?? 300_000) + this.ledger.getBudget().intervals[agent] * 1000 + 2 * MIN;
+    const admit = await this.admit(agent, spawnOptions, callId, leaseMs);
+    if (admit.refuse) {
+      await this.ledger.logRefusal(agent, meta, "suspended");
+      return stamp(admit.refuse);
+    }
+
+    // 3. Caps and spacing, then the call. One attempt; never retried.
+    const startedAt = this.clock.now();
+    try {
+      const result = await this.ledger.run(agent, meta, async () => this.withLimit(await spawner.spawn(spawnOptions)));
+      await this.settle(agent, result, { probe: admit.probe, callId, startedAt });
+      return stamp(result);
+    } finally {
+      if (admit.probe) await this.seats.releaseLease(agent, callId).catch(() => {});
+    }
+  }
+
+  /** Tag a failed call whose error text is a provider limit (codex tags its own, with a reset time). */
+  private withLimit(result: AgentResult): AgentResult {
+    if (result.status !== "failed" || result.limit) return result;
+    const kind = classifyLimitText(result.result ?? "");
+    if (!kind) return result;
+    return { ...result, limit: { kind, resets_at: null, reset_source: null, detail: result.result.split(/\r?\n/)[0].slice(0, 200) } };
+  }
+
+  private cooldowns(): { base: number; max: number } {
+    const c = this.config?.seats ?? {};
+    const base = typeof c.cooldown_minutes === "number" && c.cooldown_minutes > 0 ? c.cooldown_minutes : DEFAULT_COOLDOWN_MINUTES;
+    const max = typeof c.max_cooldown_minutes === "number" && c.max_cooldown_minutes >= base ? c.max_cooldown_minutes : Math.max(base, DEFAULT_MAX_COOLDOWN_MINUTES);
+    return { base, max };
+  }
+
+  /**
+   * Decide whether a call may run while its seat is suspended. Seat-state
+   * errors (unreadable file, busy lock) fail open: seats.json holds no
+   * manual state, so the worst case is one call that hits the limit again.
+   */
+  private async admit(agent: AgentId, options: SpawnOptions, callId: string, leaseMs: number): Promise<{ refuse: AgentResult | null; probe: boolean }> {
+    const go = { refuse: null, probe: false };
+    try {
+      const rec = await this.seats.record(agent);
+      const s = rec.suspended;
+      if (!s) return go;
+      const now = this.clock.now();
+      const refuse = (recovery: "waiting for reset" | "probing elsewhere", r: SeatRecord = rec) => {
+        const sus = r.suspended ?? s;
+        const left = Math.max(1, Math.ceil((Date.parse(sus.resets_at) - now) / MIN));
+        const when = recovery === "probing elsewhere"
+          ? "; its reset has passed and another call is checking whether it has recovered."
+          : `; resets ${localTime(sus.resets_at)} local (in ${formatMinutes(left)}, ${sus.reset_source === "provider" ? "from the provider" : "cooldown"}), then AOG lets one call through to check.`;
+        return {
+          refuse: this.refusal(agent, options, "suspended", {
+            state: "suspended",
+            reason: sus.reason,
+            since: sus.since,
+            resets_at: sus.resets_at,
+            reset_source: sus.reset_source,
+            recovery,
+          }, `${agent} is suspended: provider ${sus.reason === "provider_auth" ? "sign-in failure" : "usage limit"} (${sus.reason}) since ${localTime(sus.since)}${when} Not called; don't retry before then.`),
+          probe: false,
+        };
+      };
+      // Gemini on a cooldown (no provider reset known): the free agy usage
+      // check may show capacity earlier.
+      const freeCheck = agent === "gemini" && (now >= Date.parse(s.resets_at) || s.reset_source === "cooldown");
+      if (!freeCheck && now < Date.parse(s.resets_at)) return refuse("waiting for reset");
+
+      // Gemini on agy has a free check (agy usage, no model call).
+      if (freeCheck) {
+        const q = await this.geminiQuota().catch(() => null);
+        if (q?.ok && !q.exhausted) {
+          await this.seats.clear(agent, "recovered: agy usage shows capacity", now);
+          return go;
+        }
+        if (q?.ok && q.exhausted?.reset_time && Date.parse(q.exhausted.reset_time) > now) {
+          await this.seats.extend(agent, q.exhausted.reset_time, `agy usage: still exhausted (${q.exhausted.window || q.exhausted.id})`, now);
+          return refuse("waiting for reset", await this.seats.record(agent));
+        }
+        // No answer from the free check: still wait out the cooldown.
+        if (now < Date.parse(s.resets_at)) return refuse("waiting for reset");
+      }
+
+      // Otherwise this real call is the single probe, leased machine-wide.
+      const outcome = await this.seats.takeLease(agent, {
+        call_id: callId,
+        pid: process.pid,
+        project: this.projectRoot,
+        taken_at: new Date(now).toISOString(),
+        expires_at: new Date(now + leaseMs).toISOString(),
+      }, now);
+      if (outcome === "held") return refuse("probing elsewhere");
+      if (outcome === "taken") console.error(`[aog] ${agent}: past its reset; this call probes whether it has recovered.`);
+      return { refuse: null, probe: outcome === "taken" };
+    } catch (error) {
+      console.error(`[aog] seat state unavailable (${(error as Error).message}); calling ${agent} anyway.`);
+      return go;
+    }
+  }
+
+  /** Record what the call showed about the provider. Never throws. */
+  private async settle(agent: AgentId, result: AgentResult, call: { probe: boolean; callId: string; startedAt: number }): Promise<void> {
+    try {
+      const now = this.clock.now();
+      if (result.limit) {
+        let providerReset = result.limit.resets_at;
+        if (!providerReset && agent === "gemini") {
+          const q = await this.geminiQuota().catch(() => null);
+          providerReset = q?.ok ? q.exhausted?.reset_time ?? null : null;
+        }
+        const { base, max } = this.cooldowns();
+        const s = await this.seats.suspend(agent, {
+          reason: result.limit.kind,
+          detail: result.limit.detail,
+          providerReset,
+          probe: call.probe,
+          callId: call.callId,
+          baseCooldownMinutes: base,
+          maxCooldownMinutes: max,
+        }, now);
+        console.error(`[aog] ${agent} suspended (${s.reason}) until ${s.resets_at} (${s.reset_source}).`);
+      } else if (result.status === "completed") {
+        if (await this.seats.recordSuccess(agent, { probe: call.probe, startedAt: call.startedAt }, now)) {
+          console.error(`[aog] ${agent} recovered: a call succeeded after its reset.`);
+        }
+      }
+    } catch (error) {
+      console.error(`[aog] could not record ${agent}'s seat state: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * Record a provider limit found without a call (research's free agy
+   * preflight), so every AOG server stops calling until the reset.
+   */
+  async noteProviderLimit(agent: AgentId, limit: ProviderLimitHit): Promise<void> {
+    await this.settle(agent, {
+      taskId: "preflight", agent, model: "default", status: "failed", duration_ms: 0, result: limit.detail,
+      cost: { usd: null, tokens_in: null, tokens_out: null }, changes: null, tests: null,
+      session: { id: "preflight", resumable: false }, limit,
+    }, { probe: false, callId: "preflight", startedAt: this.clock.now() });
+  }
+
+  private refusal(agent: AgentId, options: SpawnOptions, status: "disabled" | "suspended", seat: SeatRefusal, message: string): AgentResult {
+    return {
+      taskId: options.taskId,
+      agent,
+      model: options.model ?? "default",
+      status,
+      duration_ms: 0,
+      result: message,
+      cost: { usd: null, tokens_in: null, tokens_out: null },
+      changes: null,
+      tests: null,
+      session: { id: options.taskId, resumable: false },
+      notSpawned: true,
+      seat,
+    };
+  }
+
+  /** Each seat's state for aog_usage: manual disable first, then provider suspension. */
+  async seatSummary(): Promise<{ path: string; error: string | null; machine_config: string; machine_config_error: string | null; agents: Record<AgentId, SeatView> }> {
+    await this.refreshConfig();
+    const { seats, error } = await this.seats.read();
+    const now = this.clock.now();
+    const agents = {} as Record<AgentId, SeatView>;
+    for (const a of AGENT_IDS) {
+      const off = this.disabledBy(a);
+      const rec = seats.agents[a];
+      const checks = rec ? { last_check: rec.last_check, last_check_result: rec.last_check_result } : {};
+      if (off) {
+        agents[a] = { state: "disabled", scope: off.scope, file: off.file };
+      } else if (rec?.suspended) {
+        const s = rec.suspended;
+        const live = rec.probe && Date.parse(rec.probe.expires_at) > now ? rec.probe : null;
+        const recovery = now < Date.parse(s.resets_at)
+          ? "waiting for reset"
+          : live
+            ? `probing (pid ${live.pid}, ${live.project})`
+            : a === "gemini" ? "next call checks agy usage, then probes if needed" : "next call probes";
+        const minutes_left = Math.max(0, Math.ceil((Date.parse(s.resets_at) - now) / MIN));
+        agents[a] = { state: "suspended", ...s, minutes_left, recovery, ...checks };
+      } else {
+        // An ok seat shows its last check (e.g. "recovered") for a day.
+        const recent = rec?.last_check && now - Date.parse(rec.last_check) < 24 * 60 * MIN;
+        agents[a] = { state: "ok", ...(recent ? checks : {}) };
+      }
+    }
+    return { path: this.seats.path, error, machine_config: this.machineConfigPath, machine_config_error: this.machineError, agents };
+  }
+
+  /** Codex's account limit windows from the newest rollout on this machine (display only). */
+  async codexLimits(): Promise<(CodexRateLimits & { source: string; age_minutes: number }) | null> {
+    const now = this.clock.now();
+    const latest = await latestCodexRateLimits(codexHome(), now);
+    if (!latest) return null;
+    return {
+      ...latest.limits,
+      source: "newest codex rollout on this machine (rate_limits fields only)",
+      age_minutes: Math.max(0, Math.round((now - latest.file_mtime) / MIN)),
     };
   }
 

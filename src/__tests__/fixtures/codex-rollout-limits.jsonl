@@ -1,0 +1,2 @@
+{"timestamp": "2026-12-10T14:31:25.522Z", "type": "turn_context", "payload": {"model": "gpt-6.2-sol", "effort": "high"}}
+{"timestamp": "2026-12-10T14:33:38.393Z", "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"limit_id": "codex", "primary": {"used_percent": 100.0, "window_minutes": 300, "resets_at": 1796918176}, "secondary": {"used_percent": 28.0, "window_minutes": 10080, "resets_at": 1797440364}, "plan_type": "plus", "rate_limit_reached_type": null}}}

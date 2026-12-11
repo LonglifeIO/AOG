@@ -139,5 +139,6 @@ function mergeConfig(defaults: AogConfig, overrides: Partial<AogConfig>): AogCon
     },
     security: { ...defaults.security, ...overrides.security },
     routing: { ...defaults.routing, ...overrides.routing },
+    ...(defaults.seats || overrides.seats ? { seats: { ...defaults.seats, ...overrides.seats } } : {}),
   };
 }

@@ -1,5 +1,5 @@
 import type { AgentManager } from "../agents/manager.js";
-import type { AgentId, AgentResult, OverBudgetInfo } from "../agents/types.js";
+import type { AgentId, AgentResult, OverBudgetInfo, SeatRefusal } from "../agents/types.js";
 
 /**
  * Shared helpers for the switchboard hand-offs (aog_consult, aog_research
@@ -81,13 +81,17 @@ export function oneLine(text: string, max = 300): string {
 }
 
 export interface HandoffFailure {
-  status: "failed" | "over_budget" | "timeout" | "unavailable";
+  status: "failed" | "over_budget" | "timeout" | "unavailable" | "suspended" | "disabled";
   agent: AgentId;
   error: string;
   duration_ms: number;
   // over_budget only: which cap, its source, the pool and when it resets.
   over_budget?: OverBudgetInfo;
+  // suspended / disabled only: the seat's state, reason and reset (or the file that disabled it).
+  seat?: SeatRefusal;
 }
+
+const PASSED_THROUGH = new Set(["over_budget", "timeout", "suspended", "disabled"]);
 
 /** One-line reason when the agent's CLI was not detected at startup. */
 export function unavailableFailure(agent: AgentId, agentManager: AgentManager): HandoffFailure | null {
@@ -104,13 +108,15 @@ export function unavailableFailure(agent: AgentId, agentManager: AgentManager): 
 
 /** Map a non-completed AgentResult to a short failure payload. */
 export function resultFailure(result: AgentResult): HandoffFailure {
-  const status = result.status === "over_budget" ? "over_budget" : result.status === "timeout" ? "timeout" : "failed";
+  const status = (PASSED_THROUGH.has(result.status) ? result.status : "failed") as HandoffFailure["status"];
+  // AOG's own refusals (over budget, suspended, disabled): keep the text whole (it ends with the fix).
+  const own = status === "over_budget" || status === "suspended" || status === "disabled";
   return {
     status,
     agent: result.agent,
-    // An over-budget reason is AOG's own text: keep it whole (it ends with the fix).
-    error: status === "over_budget" ? oneLine(result.result || result.status, 1000) : oneLine(result.result || result.status),
+    error: own ? oneLine(result.result || result.status, 1000) : oneLine(result.result || result.status),
     duration_ms: result.duration_ms,
     ...(result.budget ? { over_budget: result.budget } : {}),
+    ...(result.seat ? { seat: result.seat } : {}),
   };
 }

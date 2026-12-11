@@ -1,5 +1,15 @@
-import type { AgentManager } from "../agents/manager.js";
+import { localTime, type AgentManager } from "../agents/manager.js";
 import { formatAgyQuota } from "../agents/agy.js";
+import type { LimitWindow } from "../agents/codex.js";
+import { formatMinutes } from "../utils/budget.js";
+
+const windowName = (m: number | null) =>
+  m === null ? "?" : m % 1440 === 0 ? `${m / 1440} d` : m % 60 === 0 ? `${m / 60} h` : `${m} min`;
+
+function windowLine(w: LimitWindow): string {
+  const reset = w.resets_at ? `, resets ${localTime(w.resets_at)}` : "";
+  return `${windowName(w.window_minutes)} window ${Math.round(w.used_percent)}% used${reset}`;
+}
 
 /**
  * aog_usage — today's calls per agent against the caps in force (machine-wide
@@ -29,8 +39,33 @@ export async function handleUsage(agentManager: AgentManager): Promise<Record<st
     lines.push(`${agent}: ${count} (cap from ${u.cap_source})${spacing}${here}`);
   }
 
+  // Seats: manual disables and provider suspensions (machine-wide).
+  const seats = await agentManager.seatSummary?.().catch(() => null);
+  if (seats) {
+    if (seats.error) lines.push(`seats: ${seats.error}`);
+    if (seats.machine_config_error) lines.push(`seats: ${seats.machine_config_error}`);
+    for (const [agent, v] of Object.entries(seats.agents)) {
+      if (v.state === "disabled") {
+        lines.push(`${agent} seat: disabled (${v.scope} scope: agents.${agent}.enabled: false in ${v.file}); only editing that file turns it back on`);
+      } else if (v.state === "suspended" && v.resets_at) {
+        const when = v.minutes_left ? `in ${formatMinutes(v.minutes_left)}` : "passed";
+        lines.push(
+          `${agent} seat: suspended (${v.reason}) since ${localTime(v.since!)}; resets ${localTime(v.resets_at)} (${when}, ${v.reset_source}); ${v.recovery}`
+        );
+      }
+      if (v.last_check && v.last_check_result) lines.push(`${agent} last check ${localTime(v.last_check)}: ${v.last_check_result}`);
+    }
+  }
+
   const quota = await agentManager.geminiQuota?.().catch(() => null);
   if (quota) lines.push(formatAgyQuota(quota));
+
+  // Codex's own account limits, from the newest rollout on this machine (display only).
+  const codexLimits = await agentManager.codexLimits?.().catch(() => null);
+  if (codexLimits) {
+    const windows = [codexLimits.primary, codexLimits.secondary].filter((w): w is LimitWindow => !!w).map(windowLine);
+    if (windows.length) lines.push(`codex limits (newest rollout, ${codexLimits.age_minutes} min old): ${windows.join("; ")}`);
+  }
 
   const caps_in_force = Object.fromEntries(
     Object.entries(s.agents).map(([agent, u]) => [agent, { cap: u.cap, source: u.cap_source }])
@@ -44,7 +79,9 @@ export async function handleUsage(agentManager: AgentManager): Promise<Record<st
     config,
     summary: lines,
     agents: s.agents,
+    ...(seats ? { seats } : {}),
     ...(quota ? { gemini_quota: quota } : {}),
+    ...(codexLimits ? { provider_limits: { codex: codexLimits } } : {}),
     log_path: s.log_path,
   };
 }

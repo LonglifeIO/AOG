@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentSpawner, AgentResult, SpawnOptions } from "./types.js";
 import { detectCli, runCli } from "../utils/cli.js";
+import { AUTH_RE, QUOTA_RE } from "../utils/limits.js";
 
 /**
  * Antigravity CLI (`agy`) spawner for the "gemini" seat.
@@ -91,8 +92,6 @@ function errorText(error: unknown): string {
   return String(error);
 }
 
-const QUOTA_RE = /quota|rate.?limit|resource.?exhausted|\b429\b|limit (?:reached|exceeded)|usage limit|out of credits/i;
-const AUTH_RE = /not (?:signed|logged) in|sign[- ]?in required|please (?:sign|log) ?in|unauthori[sz]ed|unauthenticated|\b401\b|authenticat(?:e|ion) (?:required|failed)|login required/i;
 
 export type AgyErrorKind = "quota" | "auth" | "unknown";
 

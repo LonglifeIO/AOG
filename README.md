@@ -211,6 +211,63 @@ included.
   signed-out agy or an empty quota is caught before any call. If that output
   can't be read, AOG prints a one-time notice and makes the call anyway.
 
+## Seats: turned off by hand, or suspended by a provider limit
+
+Each agent (claude, codex, gemini) is a seat. Besides the daily caps, a seat
+can be closed in two ways, and they are kept apart on purpose.
+
+**Disabled by you.** Set `enabled: false` under the agent in a config file:
+
+```yaml
+agents:
+  codex:
+    enabled: false
+```
+
+- In the project's `aog.config.yaml` it applies to that project.
+- In `~/.aog/config.yaml` (or `$AOG_HOME/config.yaml`) it applies to every
+  project on the machine. AOG reads only `agents.<id>.enabled` from that file.
+- AOG checks both at every call, before anything else, and never changes
+  either file. Calls get `status: "disabled"` naming the file. The seat stays
+  off until you edit the file again; no restart is needed either way.
+
+**Suspended by a provider limit.** When a call fails and the first line of
+its error says the account is out of quota (usage limit, rate limit, 429) or
+signed out, AOG suspends the seat for every AOG server on the machine:
+- **Until when:** the provider's own reset time if it gives one (codex: the
+  `rate_limits` windows in that call's rollout; gemini: `agy usage --json`).
+  Otherwise a cooldown, `seats.cooldown_minutes` (default 60).
+- **Before then** calls get `status: "suspended"` with the reason and the
+  reset time, and nothing is spawned or counted.
+- **After the reset** the seat recovers on its own:
+  - gemini: AOG first runs `agy usage --json` (no model call). Capacity
+    clears the suspension; still exhausted moves the reset to agy's time.
+    During a cooldown (no reset time known) this check runs on every call,
+    so the seat can reopen early.
+  - Otherwise the next real call goes through as the single probe. A lease
+    in `seats.json` makes sure only one AOG server on the machine probes; the
+    others get `suspended` with `recovery: "probing elsewhere"`.
+  - A probe that succeeds clears the suspension. A probe that hits the limit
+    again suspends it with the cooldown doubled each time (60, 120, 240 …
+    up to `seats.max_cooldown_minutes`, default 1440). A probe that fails for
+    another reason (timeout, crash) just frees the lease.
+- Calls are never retried; the probe is the call you made.
+- Ordinary failures and timeouts never suspend a seat.
+- **State file:** `~/.aog/seats.json` (or `$AOG_HOME/seats.json`). It holds
+  only automatic suspensions, never your disables. To clear a suspension by
+  hand, delete the file. If it can't be read, AOG treats every seat as open,
+  reports it in `aog_usage`, and moves the bad file aside on its next write.
+- **Caps:** a call that failed on a provider limit still counts against the
+  daily cap, like any call that ran. Its ledger finish event has
+  `error_kind: provider_quota` (or `provider_auth`); refusals log one
+  `suspended` or `disabled` event and don't count.
+
+`aog_usage` shows each seat: `ok`, `disabled` (scope and file) or `suspended`
+(reason, since, reset time and source, recovery step, last check). It also
+shows codex's own 5-hour and weekly windows from the newest codex rollout on
+this machine, with that rollout's age. Those figures are for reading only;
+AOG doesn't block on them.
+
 ## Configuration
 
 `aog.config.yaml` in the project root (or `aog.config.yml`, or
@@ -229,8 +286,13 @@ budget:
     gemini: 30
     codex: 10
 
+seats:                  # provider suspension (see "Seats")
+  cooldown_minutes: 60  # when the provider gives no reset time; doubles per failed probe
+  max_cooldown_minutes: 1440
+
 agents:
   codex:
+    enabled: true       # false turns the seat off until you change it
     disable_mcp_servers: true   # turn off your Codex MCP servers for AOG calls
     effort: high        # low | medium | high (default); xhigh only per call
     image_effort: medium  # aog_image (default medium)
@@ -349,6 +411,8 @@ heavily.
 | Records said `sonnet` / `default` | Records hold the model and effort the CLI reports, or say they weren't reported |
 | Timeouts 5 min (consult, image), 10 min (research); max 30 min | 20 min consult (30 at `xhigh`), 30 min research, 10 min image; max 60 min; still no retry |
 | Over budget: "has used N/M calls today" | Names the cap, where it was set, the machine-wide pool, this project's share and the time to reset |
+| A provider limit failed each call until someone noticed | The seat is suspended machine-wide until the provider's reset (or a cooldown), then one probe call reopens it |
+| No way to turn a seat off | `agents.<id>.enabled: false` in the project config or `~/.aog/config.yaml`; AOG never turns it back on |
 
 ## Troubleshooting
 
@@ -361,6 +425,12 @@ heavily.
   config) and where each cap came from.
 - **A context file was cut or passed by path:** see the consult reply's
   `warnings`. For gemini, split the packet or ask codex or claude instead.
+- **`disabled`:** someone set `agents.<id>.enabled: false`; the error names
+  the file. Edit that file to turn the seat back on.
+- **`suspended`:** the provider reported a usage limit or sign-in failure.
+  The error and `aog_usage` give the reset time; AOG reopens the seat by
+  itself after it. If you know the limit has reset early (for example you
+  upgraded the plan), delete `~/.aog/seats.json`.
 - **`agy is not signed in`:** run `agy` once in a terminal and sign in.
 - **`agy quota exhausted`:** check `agy usage` and wait for the reset.
 - **A hand-off says `<cli> not available`:** AOG checks `<cli> --version` at
