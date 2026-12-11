@@ -228,7 +228,8 @@ agents:
 - In `~/.aog/config.yaml` (or `$AOG_HOME/config.yaml`) it applies to every
   project on the machine. AOG reads only `agents.<id>.enabled` from that file.
 - AOG checks both at every call, before anything else, and never changes
-  either file. Calls get `status: "disabled"` naming the file. The seat stays
+  either file. `false`, `no`, `off` and `"false"` all count.
+  Calls get `status: "disabled"` naming the file. The seat stays
   off until you edit the file again; no restart is needed either way.
 
 **Suspended by a provider limit.** When a call fails and the first line of
@@ -242,8 +243,6 @@ signed out, AOG suspends the seat for every AOG server on the machine:
 - **After the reset** the seat recovers on its own:
   - gemini: AOG first runs `agy usage --json` (no model call). Capacity
     clears the suspension; still exhausted moves the reset to agy's time.
-    During a cooldown (no reset time known) this check runs on every call,
-    so the seat can reopen early.
   - Otherwise the next real call goes through as the single probe. A lease
     in `seats.json` makes sure only one AOG server on the machine probes; the
     others get `suspended` with `recovery: "probing elsewhere"`.

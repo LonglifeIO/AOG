@@ -263,7 +263,7 @@ export async function createServer(): Promise<AogServer> {
     "aog_research",
     "One web-grounded research run (gemini via agy by default, read-only). AOG writes research/{slug}.md " +
     "with sources and returns the path plus a 5-line summary. Use only when the answer needs current sources. " +
-    "Pass mode: 'council' for the multi-agent council path.",
+    "Pass mode: 'council' for the multi-agent council path. status 'suspended' or 'disabled' means the seat is closed and nothing ran.",
     ResearchSchema,
     async (args, extra) => {
       await fresh();
@@ -292,7 +292,8 @@ export async function createServer(): Promise<AogServer> {
     "aog_consult",
     "One read-only second opinion from another model (codex by default, at high effort). One call; returns the answer, a " +
     "3-line summary, and the model and effort that ran. Pass `model` / `effort` to choose; xhigh only when asked. " +
-    "Use for high-stakes or irreversible changes, or when the user asks. Counts against the daily budget.",
+    "Use for high-stakes or irreversible changes, or when the user asks. Counts against the daily budget. " +
+    "status 'suspended' (provider limit; says when it resets) or 'disabled' (turned off by the user) means it was not called.",
     ConsultSchema,
     async (args, extra) => {
       await fresh();
@@ -305,7 +306,7 @@ export async function createServer(): Promise<AogServer> {
   server.tool(
     "aog_image",
     "Generate one image with Codex's built-in image tool and save it to out_path. Returns the path. " +
-    "Counts against the daily codex budget.",
+    "Counts against the daily codex budget. status 'suspended' or 'disabled' means the seat is closed and nothing ran.",
     ImageSchema,
     async (args, extra) => {
       await fresh();
@@ -317,7 +318,8 @@ export async function createServer(): Promise<AogServer> {
 
   server.tool(
     "aog_usage",
-    "Today's AOG calls per agent against the caps in force, where each cap came from, and which config file is in force (no agent is called).",
+    "Today's AOG calls per agent against the caps in force, where each cap came from, which config file is in force, " +
+    "each seat's state (ok, disabled by hand, or suspended by a provider limit with its reset), and codex's limit windows (no agent is called).",
     UsageSchema,
     async () => {
       await fresh();
