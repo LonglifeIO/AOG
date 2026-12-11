@@ -83,6 +83,36 @@ export interface SessionInfo {
   resumable: boolean;
 }
 
+// Reasoning effort a call can ask for. Codex: -c model_reasoning_effort;
+// claude: --effort. agy has no effort flag (the Gemini model slug sets it).
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh"] as const;
+export type Effort = (typeof EFFORT_LEVELS)[number];
+
+// What a call asked for: null means "the CLI's own default".
+export interface RequestedRun {
+  model: string | null;
+  effort: string | null;
+}
+
+// What the CLI says it ran. null where the CLI does not report it.
+export interface ReportedRun {
+  model: string | null;
+  effort: string | null;
+  source: string; // where these came from, e.g. "claude modelUsage", "not reported by agy"
+}
+
+// Why a call was refused for budget, for messages and callers.
+export interface OverBudgetInfo {
+  agent: AgentId;
+  pool: string;
+  used: number;
+  this_project: number;
+  cap: number;
+  cap_source: string;
+  resets_at: string; // ISO time of the next local midnight
+  resets_in_minutes: number;
+}
+
 // Per-agent result after execution
 export interface AgentResult {
   taskId: string;
@@ -100,6 +130,12 @@ export interface AgentResult {
   warnings?: string[];
   // True when AOG refused the call before spawning any CLI.
   notSpawned?: boolean;
+  // Set by AgentManager.spawn: what the call asked for.
+  requested?: RequestedRun;
+  // Set by the spawner when its CLI reports what actually ran.
+  ran?: ReportedRun;
+  // Set on over_budget results.
+  budget?: OverBudgetInfo;
 }
 
 // Review output from cross-review
@@ -239,6 +275,8 @@ export interface SpawnOptions {
   readOnlyContext?: string[];
   // What the call is for, recorded as `tool` in the usage ledger (e.g. "consult").
   purpose?: string;
+  // Reasoning effort. For codex, AgentManager fills in the config default.
+  effort?: Effort;
 }
 
 // Pipeline template (loaded from YAML)
@@ -276,6 +314,13 @@ export interface PipelineStageConfig {
   output?: string;
 }
 
+export interface HandoffTimeouts {
+  consult: number;
+  consult_xhigh: number; // consult when the call asks for effort: "xhigh"
+  research: number;
+  image: number;
+}
+
 // Configuration
 export interface AogConfig {
   agents: {
@@ -286,6 +331,10 @@ export interface AogConfig {
       useNativeMcp?: boolean;
       // Turn off the user's Codex MCP servers for AOG calls (-c mcp_servers.<name>.enabled=false).
       disable_mcp_servers?: boolean;
+      // Default reasoning effort for codex calls (default "high"), and for
+      // aog_image (default "medium"). xhigh is refused here: only a call can ask for it.
+      effort?: Effort;
+      image_effort?: Effort;
     };
     gemini?: {
       enabled: boolean;
@@ -302,7 +351,10 @@ export interface AogConfig {
   budget: BudgetConfig;
   defaults: {
     chairman: AgentId;
+    // Not read by any code path (kept so older configs still parse).
     timeout: number;
+    // Default timeouts (ms) for the hand-offs; a call's `timeout` wins.
+    timeouts?: Partial<HandoffTimeouts>;
     pipeline: string;
     mode: "council" | "solo";
   };

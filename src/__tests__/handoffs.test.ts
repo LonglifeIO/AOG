@@ -183,9 +183,9 @@ describe("aog_usage", () => {
       const r = await handleUsage({ ledger } as any);
       expect(r.preset).toBe("balanced");
       expect(r.summary).toEqual([
-        "claude: 0 calls, uncapped",
-        "codex: 1/10, ≥10s apart",
-        "gemini: 0/5, ≥30s apart",
+        "claude: 0 calls, uncapped (cap from preset balanced (built-in default))",
+        "codex: 1/10 (cap from preset balanced (built-in default)), ≥10s apart",
+        "gemini: 0/5 (cap from preset balanced (built-in default)), ≥30s apart",
       ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });

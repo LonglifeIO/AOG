@@ -14,7 +14,7 @@ import { handleConsult } from "./tools/consult.js";
 import { handleImage } from "./tools/image.js";
 import { handleUsage } from "./tools/usage.js";
 import { noticeOnce } from "./utils/notices.js";
-import type { AgentId } from "./agents/types.js";
+import { EFFORT_LEVELS, type AgentId } from "./agents/types.js";
 
 const VERSION = "2.0.0";
 
@@ -65,6 +65,10 @@ const AGENT_ID = z.enum(["claude", "codex", "gemini"]);
 const SYNTHESIS_STRATEGY = z.enum(["best-wins", "chairman-merge", "auto"]);
 const CHAIRMAN = z.union([AGENT_ID, z.literal("best-scorer")]);
 
+/** Per-call timeout (ms): 10 s to 60 min. One attempt; AOG never retries. */
+export const HANDOFF_TIMEOUT = z.number().int().min(10_000).max(3_600_000);
+const EFFORT = z.enum(EFFORT_LEVELS);
+
 // === Tool schemas ===
 
 const BuildSchema = {
@@ -103,7 +107,7 @@ const BuildSchema = {
   model: z.string().optional(),
   max_turns: z.number().int().min(1).max(100).optional(),
   max_budget_usd: z.number().min(0).max(50).optional(),
-  timeout: z.number().int().min(10000).max(1800000).optional(),
+  timeout: HANDOFF_TIMEOUT.optional(),
 };
 
 const ResearchSchema = {
@@ -125,7 +129,7 @@ const ResearchSchema = {
   model: z.string().optional(),
   max_turns: z.number().int().min(1).max(100).optional(),
   max_budget_usd: z.number().min(0).max(50).optional(),
-  timeout: z.number().int().min(10000).max(1800000).optional(),
+  timeout: HANDOFF_TIMEOUT.optional(),
 };
 
 const SynthesizeSchema = {
@@ -151,20 +155,28 @@ const SynthesizeSchema = {
   model: z.string().optional(),
   max_turns: z.number().int().min(1).max(100).optional(),
   max_budget_usd: z.number().min(0).max(50).optional(),
-  timeout: z.number().int().min(10000).max(1800000).optional(),
+  timeout: HANDOFF_TIMEOUT.optional(),
 };
 
 const ConsultSchema = {
   question: z.string().describe("What you want a second opinion on"),
-  context_file: z.string().optional().describe("Optional file to include as context (path relative to the project root)"),
+  context_file: z
+    .string()
+    .optional()
+    .describe("Optional file to include as context (path relative to the project root). Too big to inline: codex/claude get the path, gemini a cut copy; the reply warns either way."),
   agent: AGENT_ID.optional().describe("Default: codex. Read-only, one call."),
-  timeout: z.number().int().min(10000).max(1800000).optional(),
+  model: z.string().optional().describe("Model for this call. Default: the CLI's own. The gemini seat takes gemini-* models only."),
+  effort: EFFORT
+    .optional()
+    .describe("Reasoning effort. Default for codex: high (config agents.codex.effort). Ask for xhigh only when the user wants Codex's highest effort; it costs more and defaults to a 30 min timeout. Ignored for gemini."),
+  timeout: HANDOFF_TIMEOUT.optional().describe("ms. Default 20 min (30 min at xhigh). Never retried."),
 };
 
 const ImageSchema = {
   prompt: z.string().describe("What the image should show"),
   out_path: z.string().describe("Where to save it (relative to the project root), e.g. assets/hero.png"),
-  timeout: z.number().int().min(10000).max(1800000).optional(),
+  effort: EFFORT.optional().describe("Codex reasoning effort. Default: medium (config agents.codex.image_effort)."),
+  timeout: HANDOFF_TIMEOUT.optional().describe("ms. Default 10 min. Never retried."),
 };
 
 const UsageSchema = {};
@@ -226,6 +238,10 @@ export async function createServer(): Promise<AogServer> {
 
   await agentManager.initialize();
 
+  // Re-read aog.config.yaml if it appeared or changed since the last call,
+  // before a handler reads the config (no restart needed).
+  const fresh = () => agentManager.refreshConfig().catch(() => {});
+
   const server = new McpServer({ name: "aog", version: VERSION }, { capabilities: { tools: {} } });
 
   // === Primary tools (solo by default; council is opt-in per call) ===
@@ -236,6 +252,7 @@ export async function createServer(): Promise<AogServer> {
     "Pass mode: 'council' to run every available CLI in parallel worktrees with cross-review and chairman synthesis.",
     BuildSchema,
     async (args, extra) => {
+      await fresh();
       const progress = createProgressReporter("build", extra);
       const result = await handleBuild(args, agentManager, worktreeManager, progress);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
@@ -249,6 +266,7 @@ export async function createServer(): Promise<AogServer> {
     "Pass mode: 'council' for the multi-agent council path.",
     ResearchSchema,
     async (args, extra) => {
+      await fresh();
       const progress = createProgressReporter("research", extra);
       const result = await handleResearch(args, agentManager, worktreeManager, progress);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
@@ -261,6 +279,7 @@ export async function createServer(): Promise<AogServer> {
     "Pass then_build: true to chain into aog_build after the plan is written, inheriting mode/agents/chairman.",
     SynthesizeSchema,
     async (args, extra) => {
+      await fresh();
       const progress = createProgressReporter("synthesize", extra);
       const result = await handleSynthesize(args, agentManager, worktreeManager, progress);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
@@ -271,10 +290,12 @@ export async function createServer(): Promise<AogServer> {
 
   server.tool(
     "aog_consult",
-    "One read-only second opinion from another model (codex by default). One call; returns the answer plus a " +
-    "3-line summary. Use for high-stakes or irreversible changes, or when the user asks. Counts against the daily budget.",
+    "One read-only second opinion from another model (codex by default, at high effort). One call; returns the answer, a " +
+    "3-line summary, and the model and effort that ran. Pass `model` / `effort` to choose; xhigh only when asked. " +
+    "Use for high-stakes or irreversible changes, or when the user asks. Counts against the daily budget.",
     ConsultSchema,
     async (args, extra) => {
+      await fresh();
       const progress = createProgressReporter("consult", extra);
       const result = await handleConsult(args, agentManager, progress);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
@@ -287,6 +308,7 @@ export async function createServer(): Promise<AogServer> {
     "Counts against the daily codex budget.",
     ImageSchema,
     async (args, extra) => {
+      await fresh();
       const progress = createProgressReporter("image", extra);
       const result = await handleImage(args, agentManager, progress);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
@@ -295,9 +317,10 @@ export async function createServer(): Promise<AogServer> {
 
   server.tool(
     "aog_usage",
-    "Today's AOG calls per agent against the daily caps (no agent is called).",
+    "Today's AOG calls per agent against the caps in force, where each cap came from, and which config file is in force (no agent is called).",
     UsageSchema,
     async () => {
+      await fresh();
       const result = await handleUsage(agentManager);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     }
@@ -309,6 +332,7 @@ export async function createServer(): Promise<AogServer> {
     "dependency-update, research-synthesis). For approval gates, conditional stages, or per-stage agent selection.",
     PipelineSchema,
     async (args, extra) => {
+      await fresh();
       const progress = createProgressReporter("pipeline", extra);
       const result = await handlePipeline(args, agentManager, worktreeManager, progress);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
@@ -320,6 +344,7 @@ export async function createServer(): Promise<AogServer> {
     "Check the status of a running or completed AOG session.",
     StatusSchema,
     async (args) => {
+      await fresh();
       const result = await handleStatus(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     }
@@ -330,6 +355,7 @@ export async function createServer(): Promise<AogServer> {
     "Cancel a running AOG session. Terminates agent processes and cleans up worktrees.",
     CancelSchema,
     async (args) => {
+      await fresh();
       const result = await handleCancel(args, agentManager, worktreeManager);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     }
@@ -342,6 +368,7 @@ export async function createServer(): Promise<AogServer> {
     "[DEPRECATED — use aog_build with mode: 'council'] Forwards to aog_build with mode='council'. Removed in v2.1.0.",
     DeprecatedCouncilSchema,
     async (args, extra) => {
+      await fresh();
       const progress = createProgressReporter("council", extra);
       const result = await forwardDeprecatedCouncil(args, agentManager, worktreeManager, progress);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };

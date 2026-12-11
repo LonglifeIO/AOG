@@ -168,7 +168,8 @@ describe("budget enforced at AgentManager.spawn", () => {
       }
       expect(fakes.gemini.calls).toHaveLength(5);
       expect(results[5].status).toBe("over_budget");
-      expect(results[5].result).toMatch(/^over budget: gemini has used 5\/5 calls today/);
+      expect(results[5].result).toMatch(/^over budget: gemini daily cap reached, 5\/5 calls today \(cap from preset balanced in aog\.config\.yaml/);
+      expect(results[5].budget?.cap_source).toBe("preset balanced in aog.config.yaml");
     } finally {
       process.env.AOG_HOME = ledgerHome;
       rmSync(dir, { recursive: true, force: true });

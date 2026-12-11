@@ -32,11 +32,18 @@ by name.
   consult → consult again) without asking the user first.
 - **No retries.** If a hand-off fails, times out or returns `over_budget`, tell
   the user the one-line reason and carry on yourself. Do not call it again.
+  For `over_budget`, say which cap and when it resets (both are in the
+  reason).
 - **Ask, don't assume, for anything costly.** If you think a hand-off would
   help but it is not clearly one of the cases above, ask in one line.
 - **Give the other model what it needs in one go.** For `aog_consult`, put the
   plan or diff in a file and pass it as `context_file`; ask one specific
-  question.
+  question. If the reply's `warnings` says the file was cut (gemini) or passed
+  by path, tell the user.
+- **Leave `effort` and `model` unset** unless the user or the project names
+  them. Codex runs at high effort by default. Pass `effort: "xhigh"` only when
+  the user asks for Codex's highest effort: it uses more of the account's
+  quota and takes longer.
 - **Read the result critically.** A second opinion is input, not a verdict. Say
   where you agree or disagree and why.
 
