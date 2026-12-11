@@ -2,7 +2,7 @@ import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import type { AgentId, AgentResult, SpawnOptions } from "../agents/types.js";
+import type { AgentId, AgentResult, OverBudgetInfo, SpawnOptions } from "../agents/types.js";
 
 /**
  * Per-agent call budget and spacing.
@@ -38,6 +38,8 @@ export interface ResolvedBudget {
   preset: BudgetPreset;
   caps: Record<AgentId, number | null>;
   intervals: Record<AgentId, number>;
+  /** Where each cap came from, e.g. "budget.max_calls_per_day.codex in aog.config.yaml". */
+  capSources: Record<AgentId, string>;
 }
 
 // Starting guesses; tune after real use. Claude carries the load: uncapped.
@@ -55,17 +57,29 @@ export const DEFAULT_INTERVALS: Record<AgentId, number> = {
 
 const AGENTS: AgentId[] = ["claude", "codex", "gemini"];
 
-export function resolveBudget(cfg: BudgetConfig = {}): ResolvedBudget {
-  const preset: BudgetPreset = cfg.preset && cfg.preset in BUDGET_PRESETS ? cfg.preset : "balanced";
+/**
+ * Caps and spacing in force. `origin` names the config file the budget
+ * came from (null or omitted: built-in defaults); it is used only to say
+ * where each cap came from.
+ */
+export function resolveBudget(cfg: BudgetConfig = {}, origin: string | null = null): ResolvedBudget {
+  const presetSet = Boolean(cfg.preset && cfg.preset in BUDGET_PRESETS);
+  const preset: BudgetPreset = presetSet ? cfg.preset! : "balanced";
   const caps = { ...BUDGET_PRESETS[preset] };
   const intervals = { ...DEFAULT_INTERVALS };
+  const presetSource =
+    presetSet && origin ? `preset ${preset} in ${origin}` : origin ? `preset ${preset} (default; not set in ${origin})` : `preset ${preset} (built-in default)`;
+  const capSources = { claude: presetSource, codex: presetSource, gemini: presetSource } as Record<AgentId, string>;
   for (const a of AGENTS) {
     const cap = cfg.max_calls_per_day?.[a];
-    if (cap === null || (typeof cap === "number" && cap >= 0)) caps[a] = cap;
+    if (cap === null || (typeof cap === "number" && cap >= 0)) {
+      caps[a] = cap;
+      capSources[a] = `budget.max_calls_per_day.${a}${origin ? ` in ${origin}` : ""}`;
+    }
     const iv = cfg.min_interval_seconds?.[a];
     if (typeof iv === "number" && iv >= 0) intervals[a] = iv;
   }
-  return { preset, caps, intervals };
+  return { preset, caps, intervals, capSources };
 }
 
 export type UsageStatus = AgentResult["status"] | "refused";
@@ -79,7 +93,10 @@ export interface UsageEvent {
   agent: AgentId;
   binary: string;
   tool: string; // purpose: consult | research | image | task | review | …
-  model: string; // "default" when the CLI picks
+  model: string; // start: requested ("default" when the CLI picks); finish: what ran, if reported
+  effort?: string | null; // requested reasoning effort (null: the CLI's default)
+  model_reported?: string | null; // finish: model the CLI reported, null if it doesn't say
+  effort_reported?: string | null; // finish: effort the CLI reported, null if it doesn't say
   task_id: string;
   duration_ms: number; // 0 on start / over_budget
   waited_ms?: number; // start: spacing wait before the call
@@ -128,6 +145,18 @@ export function countsAgainstCap(c: Pick<CallView, "status">): boolean {
   return c.status !== "refused" && c.status !== "over_budget";
 }
 
+/** The next local midnight after `ms`. */
+export function nextLocalMidnight(ms: number): number {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+}
+
+function formatMinutes(min: number): string {
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h ? `${h}h ${m}m` : `${m}m`;
+}
+
 export function localDay(ms: number): string {
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -148,6 +177,7 @@ export interface AgentUsage {
   calls: number; // today, all projects on this machine
   this_project: number; // today, this project
   cap: number | null;
+  cap_source: string;
   remaining: number | null;
   min_interval_seconds: number;
   last_call: string | null;
@@ -230,6 +260,7 @@ export class UsageLedger {
         binary: meta.binary,
         tool: meta.purpose,
         model: meta.options.model ?? "default",
+        effort: meta.options.effort ?? null,
         task_id: meta.options.taskId,
       };
 
@@ -243,7 +274,14 @@ export class UsageLedger {
           duration_ms: 0,
           status: "over_budget",
         });
-        return overBudgetResult(agent, meta.options, used, cap, this.budget.preset);
+        const thisProject = calls.filter((c) => c.day === today && c.project === this.project).length;
+        return overBudgetResult(agent, meta.options, {
+          used,
+          cap,
+          thisProject,
+          capSource: this.budget.capSources?.[agent] ?? `preset ${this.budget.preset}`,
+          now,
+        });
       }
 
       // Spacing: start no sooner than interval after the last call ended
@@ -270,6 +308,10 @@ export class UsageLedger {
           event: "finish",
           ts: new Date(end).toISOString(),
           day,
+          // What ran, where the CLI reports it; otherwise what was asked for.
+          model: result?.ran?.model ?? base.model,
+          model_reported: result?.ran?.model ?? null,
+          effort_reported: result?.ran?.effort ?? null,
           duration_ms: end - start,
           status,
           tokens_in: result?.cost.tokens_in ?? null,
@@ -307,6 +349,7 @@ export class UsageLedger {
         calls: todays.length,
         this_project: todays.filter((c) => c.project === this.project).length,
         cap,
+        cap_source: this.budget.capSources?.[a] ?? `preset ${this.budget.preset}`,
         remaining: cap === null ? null : Math.max(0, cap - todays.length),
         min_interval_seconds: this.budget.intervals[a],
         last_call: last ? new Date(last).toISOString() : null,
@@ -319,23 +362,38 @@ export class UsageLedger {
 export function overBudgetResult(
   agent: AgentId,
   options: SpawnOptions,
-  used: number,
-  cap: number,
-  preset: BudgetPreset
+  b: { used: number; cap: number; thisProject: number; capSource: string; now: number }
 ): AgentResult {
+  const reset = nextLocalMidnight(b.now);
+  const inMinutes = Math.max(1, Math.ceil((reset - b.now) / 60_000));
+  const budget: OverBudgetInfo = {
+    agent,
+    pool: "machine-wide daily cap (all projects on this machine)",
+    used: b.used,
+    this_project: b.thisProject,
+    cap: b.cap,
+    cap_source: b.capSource,
+    resets_at: new Date(reset).toISOString(),
+    resets_in_minutes: inMinutes,
+  };
+  // Most important first: callers may show only the start of this line.
+  const result =
+    `over budget: ${agent} daily cap reached, ${b.used}/${b.cap} calls today ` +
+    `(cap from ${b.capSource}; machine-wide pool, ${b.thisProject} from this project). ` +
+    `Not called; resets at local midnight (in ${formatMinutes(inMinutes)}). ` +
+    `To allow more today, raise budget.max_calls_per_day.${agent} in aog.config.yaml (read on the next call).`;
   return {
     taskId: options.taskId,
     agent,
     model: options.model ?? "default",
     status: "over_budget",
     duration_ms: 0,
-    result:
-      `over budget: ${agent} has used ${used}/${cap} calls today (preset ${preset}). ` +
-      `Not called. Resets at local midnight; raise budget.max_calls_per_day.${agent} in aog.config.yaml to allow more.`,
+    result,
     cost: { usd: null, tokens_in: null, tokens_out: null },
     changes: null,
     tests: null,
     session: { id: options.taskId, resumable: false },
     notSpawned: true,
+    budget,
   };
 }

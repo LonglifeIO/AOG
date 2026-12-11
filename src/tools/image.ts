@@ -1,15 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join } from "node:path";
 import type { AgentManager } from "../agents/manager.js";
+import type { Effort } from "../agents/types.js";
+import { handoffTimeouts } from "../utils/config.js";
 import type { ProgressReporter } from "../interaction/progress.js";
 import { saveSession } from "../utils/session.js";
-import { oneLine, resultFailure, unavailableFailure } from "./handoff.js";
+import { codexHome } from "../agents/codex.js";
+import { oneLine, resultFailure, runLabels, unavailableFailure } from "./handoff.js";
 
 export interface ImageArgs {
   prompt: string;
   out_path: string;
+  // Codex reasoning effort. Default medium (config agents.codex.image_effort).
+  effort?: Effort;
   timeout?: number;
 }
 
@@ -28,9 +33,7 @@ export function buildImagePrompt(request: string): string {
   ].join("\n");
 }
 
-export function codexHome(env: NodeJS.ProcessEnv = process.env): string {
-  return env.CODEX_HOME && env.CODEX_HOME.trim() ? env.CODEX_HOME : join(homedir(), ".codex");
-}
+export { codexHome };
 
 /** Newest image file in <codexHome>/generated_images/<threadId>/, or null. */
 export async function findGeneratedImage(home: string, threadId: string): Promise<string | null> {
@@ -82,12 +85,23 @@ export async function handleImage(
         taskId,
         readOnly: false, // workspace-write, confined to the empty scratch folder
         allowPermissionBypass: true,
-        timeout: args.timeout ?? 300_000,
+        // One attempt, never retried (default 10 min; config defaults.timeouts.image).
+        timeout: args.timeout ?? handoffTimeouts(agentManager.getConfig?.()).image,
         purpose: "image",
+        ...(args.effort ? { effort: args.effort } : {}),
       });
     const result = progress ? await progress.withHeartbeat("codex", "image", spawn) : await spawn();
+    const labels = runLabels(result);
 
-    await saveSession(taskId, { mode: "image", agent: "codex", prompt: args.prompt, out_path: args.out_path, fullResult: result }).catch(() => {});
+    await saveSession(taskId, {
+      mode: "image",
+      agent: "codex",
+      prompt: args.prompt,
+      out_path: args.out_path,
+      model: labels.model,
+      effort: labels.effort,
+      fullResult: result,
+    }).catch(() => {});
 
     if (result.status !== "completed") {
       return { tool: "aog_image", taskId, ...resultFailure(result) };

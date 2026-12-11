@@ -1,5 +1,14 @@
-import type { AgentSpawner, AgentResult, SpawnOptions, CostInfo, SessionInfo } from "./types.js";
+import { createReadStream } from "node:fs";
+import { readdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { EFFORT_LEVELS, type AgentSpawner, type AgentResult, type SpawnOptions, type CostInfo, type SessionInfo } from "./types.js";
 import { detectCli, runCli } from "../utils/cli.js";
+
+export function codexHome(env: NodeJS.ProcessEnv = process.env): string {
+  return env.CODEX_HOME && env.CODEX_HOME.trim() ? env.CODEX_HOME : join(homedir(), ".codex");
+}
 
 interface CodexTurnEvent {
   type: string;
@@ -42,11 +51,98 @@ export function buildCodexArgs(options: SpawnOptions, extra: CodexArgsOptions = 
     }
   }
 
+  // Reasoning effort (TOML string). Without it codex uses the user's or the
+  // project's config.toml, which may be "low".
+  if (options.effort && (EFFORT_LEVELS as readonly string[]).includes(options.effort)) {
+    args.push("-c", `model_reasoning_effort="${options.effort}"`);
+  }
+
   if (options.model) {
     args.push("-m", options.model);
   }
 
   return args;
+}
+
+/**
+ * Model and effort from a codex rollout: the first `turn_context` line.
+ * `codex exec --json` does not report them; the rollout codex writes for
+ * the thread does. Reads only those two fields.
+ */
+export function parseRolloutRunInfo(text: string): { model: string | null; effort: string | null } | null {
+  for (const line of text.split(/\r?\n/)) {
+    const info = turnContextInfo(line);
+    if (info) return info;
+  }
+  return null;
+}
+
+function turnContextInfo(line: string): { model: string | null; effort: string | null } | null {
+  if (!line.includes("turn_context")) return null;
+  try {
+    const e = JSON.parse(line);
+    if (e?.type !== "turn_context" || !e.payload || typeof e.payload !== "object") return null;
+    const model = typeof e.payload.model === "string" ? e.payload.model : null;
+    const effort = typeof e.payload.effort === "string" ? e.payload.effort : null;
+    return model || effort ? { model, effort } : null;
+  } catch {
+    return null;
+  }
+}
+
+function dayDirs(home: string, times: number[]): string[] {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const dirs = new Set<string>();
+  for (const t of times) {
+    const d = new Date(t);
+    dirs.add(join(home, "sessions", String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate())));
+    dirs.add(join(home, "sessions", String(d.getUTCFullYear()), pad(d.getUTCMonth() + 1), pad(d.getUTCDate())));
+  }
+  return [...dirs];
+}
+
+/**
+ * Find the rollout for this AOG call's own thread
+ * (<home>/sessions/<yyyy>/<mm>/<dd>/rollout-*-<threadId>.jsonl, dated by
+ * when the call ran) and read its model and effort. Best effort: any
+ * problem gives null, never an error.
+ */
+export async function readCodexRunInfo(
+  home: string,
+  threadId: string,
+  times: number[]
+): Promise<{ model: string | null; effort: string | null } | null> {
+  if (!/^[A-Za-z0-9-]+$/.test(threadId)) return null;
+  try {
+    for (const dir of dayDirs(home, times)) {
+      const names = await readdir(dir).catch(() => [] as string[]);
+      const name = names.find((n) => n.startsWith("rollout-") && n.endsWith(`-${threadId}.jsonl`));
+      if (!name) continue;
+      return await firstTurnContext(join(dir, name));
+    }
+  } catch {
+    // best effort
+  }
+  return null;
+}
+
+async function firstTurnContext(path: string, maxLines = 200): Promise<{ model: string | null; effort: string | null } | null> {
+  const stream = createReadStream(path, { encoding: "utf-8" });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  let n = 0;
+  try {
+    for await (const line of lines) {
+      const info = turnContextInfo(line);
+      if (info) return info;
+      if (++n >= maxLines) break;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
 }
 
 /** Parse names from `codex mcp list --json`. Reads only `name`. */
@@ -184,7 +280,8 @@ export class CodexSpawner implements AgentSpawner {
         return this.errorResult(options, duration_ms, "failed", "codex not found on PATH.");
       }
 
-      return this.parseOutput(String(r.stdout ?? ""), String(r.stderr ?? ""), options, duration_ms, r.exitCode ?? 1);
+      const result = this.parseOutput(String(r.stdout ?? ""), String(r.stderr ?? ""), options, duration_ms, r.exitCode ?? 1);
+      return await this.withRunInfo(result, [startTime, Date.now()]);
     } catch (error: unknown) {
       const duration_ms = Date.now() - startTime;
       const err = error as { stderr?: string; message?: string };
@@ -197,6 +294,27 @@ export class CodexSpawner implements AgentSpawner {
     return new Promise((resolve) => {
       treeKill(pid, "SIGTERM", () => resolve());
     });
+  }
+
+  /** Stamp the model and effort codex reports for this call's thread. Never throws. */
+  private async withRunInfo(result: AgentResult, times: number[]): Promise<AgentResult> {
+    if (!result.session.resumable) {
+      return { ...result, ran: { model: null, effort: null, source: "not reported: codex gave no thread id" } };
+    }
+    const info = await readCodexRunInfo(this.home(), result.session.id, times).catch(() => null);
+    if (!info) {
+      return { ...result, ran: { model: null, effort: null, source: "not reported: no codex rollout found for the thread" } };
+    }
+    return {
+      ...result,
+      model: info.model ?? result.model,
+      ran: { model: info.model, effort: info.effort, source: "codex rollout turn_context" },
+    };
+  }
+
+  /** Overridable in tests. */
+  home(): string {
+    return codexHome();
   }
 
   private parseOutput(

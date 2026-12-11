@@ -79,7 +79,7 @@ describe("daily cap", () => {
     expect(results.slice(0, 5).every((r) => r.status === "completed")).toBe(true);
     expect(results[5].status).toBe("over_budget");
     expect(results[5].notSpawned).toBe(true);
-    expect(results[5].result).toMatch(/^over budget: gemini has used 5\/5 calls today \(preset balanced\)/);
+    expect(results[5].result).toMatch(/^over budget: gemini daily cap reached, 5\/5 calls today \(cap from preset balanced \(built-in default\)/);
     expect(results[5].result).toContain("budget.max_calls_per_day.gemini");
   });
 

@@ -95,10 +95,22 @@ work itself. It is there for other MCP clients and for council runs.
 
 ### Hand-off details
 
-- **`aog_consult {question, context_file?, agent?}`**
-  - Small context files are inlined. Large ones are referenced by path; codex
-    reads them itself in its read-only sandbox.
-  - Returns `{ answer, summary: [3 lines] }`.
+- **`aog_consult {question, context_file?, agent?, model?, effort?, timeout?}`**
+  - `model` picks the model for this call: codex `-m`, claude `--model`, agy
+    `--model` (Gemini models only). Without it each CLI uses its own default.
+  - `effort` is `low | medium | high | xhigh`. Codex runs at `high` unless the
+    call asks otherwise. `xhigh` is used only when a call passes it. Claude
+    gets `--effort` only when asked. agy has no effort setting and ignores it
+    with a warning; choose a Gemini model slug instead.
+  - The whole prompt is passed as one command-line argument, so its size is
+    capped by the OS: 120,000 bytes on macOS and Linux, 24,000 characters on
+    Windows.
+  - A context file that fits is inlined. One that doesn't is passed by path to
+    codex and claude, which read it from the project. Gemini gets a cut copy,
+    because agy runs in an empty folder. Either way the reply's `warnings`
+    says what happened and how much gemini saw.
+  - Returns `{ answer, summary: [3 lines], model, effort }`: the model and
+    effort that actually ran (see [What ran](#what-ran)).
 - **`aog_research {question, agent?, output_path?}`**
   - agy runs in a fresh empty temp folder with no `--mode` flag, because plan
     mode writes a plan instead of answering. AOG checks the folder is still
@@ -108,12 +120,62 @@ work itself. It is there for other MCP clients and for council runs.
   - Returns `{ output_path, summary: [5 lines], sources }`.
   - There is no fallback: if agy is missing or signed out, you get a one-line
     reason.
+  - Default timeout 30 minutes.
 - **`aog_image {prompt, out_path}`**
   - Codex runs in an empty scratch folder and is told to use only its
     built-in image tool, never an API-key fallback.
   - AOG copies the newest file from `~/.codex/generated_images/<thread_id>/`
     (or `$CODEX_HOME`) to `out_path`.
+  - Runs at `medium` effort unless the call passes `effort`. Default timeout
+    10 minutes.
   - Returns `{ path, bytes }`.
+
+### Defaults and how to override them
+
+A per-call argument wins over `aog.config.yaml`, and the config file wins over
+the built-in default. AOG re-reads the config file on the next tool call
+after you create or edit it, so no restart is needed.
+
+| What | Default | Per call | In `aog.config.yaml` |
+|------|---------|----------|----------------------|
+| Codex effort (every codex call except images) | `high` | `effort` on `aog_consult` | `agents.codex.effort` (`low`, `medium` or `high`) |
+| Codex effort (images) | `medium` | `effort` on `aog_image` | `agents.codex.image_effort` |
+| Codex `xhigh` | never by default | `effort: "xhigh"` | not allowed: a config value of `xhigh` is used as `high`, with a note in `aog_usage` |
+| Claude effort | the CLI's own | `effort` on `aog_consult` | — |
+| Model | each CLI's own | `model` on `aog_consult`, `aog_research`, `aog_build`, `aog_synthesize` | — (see [Models](#models)) |
+| `aog_consult` timeout | 20 min (30 min at `xhigh`) | `timeout` (ms, up to 60 min) | `defaults.timeouts.consult` / `consult_xhigh` |
+| `aog_research` timeout | 30 min | `timeout` | `defaults.timeouts.research` |
+| `aog_image` timeout | 10 min | `timeout` | `defaults.timeouts.image` |
+| Retries | none: one attempt per call | — | — |
+| Daily caps | preset `balanced`: codex 10, gemini 5 | — | `budget.preset`, `budget.max_calls_per_day.<agent>` |
+| Spacing between calls | codex 10 s, gemini 30 s | — | `budget.min_interval_seconds.<agent>` |
+| Inline limit for `context_file` | 120,000 bytes (macOS/Linux), 24,000 characters (Windows) | — | — (set by the OS limit on one argument) |
+
+**Effort overrides a project's Codex config.** AOG always passes
+`-c model_reasoning_effort=<level>` to codex. That replaces any
+`model_reasoning_effort` in `~/.codex/config.toml` or a project's
+`.codex/config.toml`, including an `xhigh` set there. To run at `xhigh`, pass `effort: "xhigh"` on the call. AOG passes
+`-m` only when a call passes `model`, so a `model` set in a Codex config file
+still applies.
+
+### What ran
+
+AOG records the model and effort each call actually ran, as its CLI reports
+them:
+- **codex:** `codex exec --json` doesn't report them, so AOG reads the
+  `turn_context` line of the rollout codex writes for that call's thread
+  (`$CODEX_HOME/sessions/<yyyy>/<mm>/<dd>/rollout-*-<thread_id>.jsonl`). It
+  reads only the model and effort fields, and only for AOG's own threads.
+- **claude:** from `modelUsage` in `--output-format json`, which gives the model
+  but not the effort.
+- **agy:** reports neither. AOG records what was asked for, marked
+  `(requested; not reported by agy)`, or `default (not reported by agy)`.
+
+They appear in the `aog_consult` reply (`model`, `effort`; `aog_research` gives
+`model`), in each hand-off's session record `.aog/sessions/<taskId>.json`
+(`model` and `effort`, with the detail under `fullResult.requested` and
+`fullResult.ran`), and in each finish event of the usage ledger (`model`,
+`model_reported`, `effort`, `effort_reported`).
 
 ## Budgets
 
@@ -130,8 +192,14 @@ included.
   `min_interval_seconds` after the previous one ended: gemini 30 s, codex
   10 s by default.
 - **Over the cap:** the call is **not made**. You get
-  `status: "over_budget"` with a one-line reason. The cap resets at local
-  midnight.
+  `status: "over_budget"`. The `error` text and an `over_budget` object say
+  which cap was hit, where the cap came from (a preset or
+  `budget.max_calls_per_day.<agent>` in which file), that the pool is shared
+  by every project on this machine and how much of it this project used, and
+  when it resets (local midnight, with the minutes left).
+- **Caps in force:** `aog_usage` lists each agent's cap and where it came from,
+  and which config file is in force and when AOG read it. If the file can't
+  be parsed, AOG keeps the last good config and `aog_usage` shows the error.
 - **Log:** one ledger for the whole machine, `~/.aog/usage.jsonl` (or
   `$AOG_HOME/usage.jsonl`), shared by every project.
   - Each call logs a start and a finish event: timestamp, project, agent,
@@ -145,7 +213,9 @@ included.
 
 ## Configuration
 
-`aog.config.yaml` in the project root. Everything is optional:
+`aog.config.yaml` in the project root (or `aog.config.yml`, or
+`.aog/config.yaml`). Everything is optional. AOG checks the file at every tool
+call and re-reads it when it appears or changes.
 
 ```yaml
 billing: subscription   # strip provider API keys from child processes (default) | inherit
@@ -162,23 +232,36 @@ budget:
 agents:
   codex:
     disable_mcp_servers: true   # turn off your Codex MCP servers for AOG calls
+    effort: high        # low | medium | high (default); xhigh only per call
+    image_effort: medium  # aog_image (default medium)
   gemini:
     cli: agy            # agy (default) | gemini (legacy Gemini CLI)
 
 defaults:
   mode: solo            # solo (default) | council
   chairman: claude
-  timeout: 300000
+  timeouts:             # ms; one attempt each, never retried
+    consult: 1200000    # 20 min
+    consult_xhigh: 1800000  # 30 min, when a consult asks for xhigh
+    research: 1800000   # 30 min
+    image: 600000       # 10 min
 ```
 
-**Models.** Each CLI uses its own default model. To choose one, pass `model`
-on the tool call (`aog_build`, `aog_research`, `aog_synthesize`).
+`defaults.timeout` (singular) from older configs is still accepted but no code
+reads it.
+
+### Models
+
+Each CLI uses its own default model. To choose one, pass `model` on the tool
+call (`aog_consult`, `aog_build`, `aog_research`, `aog_synthesize`).
 - **On the gemini seat** the model must start with `gemini`. Orchestrator
   models and Claude/GPT models offered through agy are refused.
 - **`agents.<id>.model` in the config** is accepted but not passed to the
   CLIs (unchanged from v2.0).
 
-**Billing.** In `subscription` mode, AOG removes `ANTHROPIC_API_KEY`,
+### Billing
+
+In `subscription` mode, AOG removes `ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY`, `GEMINI_API_KEY` and `GOOGLE_API_KEY` from every agent CLI,
 version check and test command it spawns. Each CLI then uses its own sign-in
 instead of a metered key. AOG prints a one-time notice naming what it removed,
@@ -251,14 +334,38 @@ The legacy Gemini CLI integration test makes a live call and runs only with
 | Gemini seat ran the Gemini CLI | It runs `agy`. Set `agents.gemini.cli: gemini` for the legacy path. |
 | No call limits | Daily caps and spacing per agent (`budget:`). |
 
+### Changed defaults (2026-12-11)
+
+These changes come from feedback by a project that used the switchboard
+heavily.
+
+| Before | Now |
+|--------|-----|
+| Codex ran at the effort in its own config, which may be `low` | `high` by default, `medium` for images; `xhigh` only when a call asks |
+| Config read once at startup | Re-read at the next tool call after it appears or changes; a bad edit keeps the last good config |
+| `aog_usage` showed the preset name even when the config overrode the caps | Shows each cap in force, where it came from, and the config file in force |
+| Context files over 20,000 characters went by path with no notice; gemini silently got the first 20,000 | Limit is 120,000 bytes on macOS/Linux (24,000 characters on Windows); a warning whenever a file is passed by path or cut |
+| `aog_consult` couldn't choose a model or effort | `model` and `effort` arguments |
+| Records said `sonnet` / `default` | Records hold the model and effort the CLI reports, or say they weren't reported |
+| Timeouts 5 min (consult, image), 10 min (research); max 30 min | 20 min consult (30 at `xhigh`), 30 min research, 10 min image; max 60 min; still no retry |
+| Over budget: "has used N/M calls today" | Names the cap, where it was set, the machine-wide pool, this project's share and the time to reset |
+
 ## Troubleshooting
 
-- **`over_budget`:** you hit today's cap. Run `aog_usage`, wait for local
-  midnight, or raise `budget.max_calls_per_day.<agent>`.
+- **`over_budget`:** you hit today's cap; the error says which cap, where it
+  was set and when it resets. Run `aog_usage`, wait for local midnight, or
+  raise `budget.max_calls_per_day.<agent>`. The new cap applies from the next
+  call, with no restart.
+- **Caps or effort not what you set:** run `aog_usage`. It shows the config file
+  in force, when AOG read it, any parse error (AOG then keeps the last good
+  config) and where each cap came from.
+- **A context file was cut or passed by path:** see the consult reply's
+  `warnings`. For gemini, split the packet or ask codex or claude instead.
 - **`agy is not signed in`:** run `agy` once in a terminal and sign in.
 - **`agy quota exhausted`:** check `agy usage` and wait for the reset.
 - **A hand-off says `<cli> not available`:** AOG checks `<cli> --version` at
-  startup. Install or fix the CLI, then restart the MCP server.
+  startup only (config changes don't need a restart, but installing a CLI
+  does). Install or fix the CLI, then restart the MCP server.
 - **"MCP failed to reconnect":** run `npm run build`, then `claude mcp add`
   again.
 

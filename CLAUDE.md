@@ -42,7 +42,26 @@ MCP Client (Claude Code)
     because simple-git rejects an explicit env containing `EDITOR`,
     `PAGER`, `GIT_ASKPASS` and similar.
 - **Config `agents.<id>.model` is not passed to spawns** (pre-existing).
-  A model is chosen per call through the tool's `model` argument.
+  A model is chosen per call through the tool's `model` argument
+  (`aog_consult` has one too).
+- **Config is re-read without a restart.** `AgentManager.refreshConfig()`
+  runs at every tool entry and in `spawn()`. It stats the config file and
+  re-reads it when the file appears, changes or goes away. An invalid file
+  keeps the last good config; `configInfo()` reports the error. CLI
+  detection (`--version`) is still startup-only.
+- **Codex effort is always explicit.** `AgentManager.spawn` fills it in:
+  `agents.codex.effort` (default high) or `image_effort` (default medium)
+  for `purpose: "image"`. A config value of xhigh is clamped to high; only a
+  call's `effort` can ask for xhigh. Claude gets `--effort` only when asked;
+  agy has none.
+- **Record what ran, never guess.** Results carry `requested` (set by the
+  manager) and `ran` (from the CLI's own report: the codex rollout's
+  `turn_context`, claude's `modelUsage`; agy reports nothing). The codex
+  rollout read is best-effort, limited to AOG's own thread, and never fails
+  a call.
+- **Hand-off timeouts** come from `defaults.timeouts` (consult 20 min, 30 at
+  xhigh; research 30 min; image 10 min). No retries. Council-internal
+  timeouts are unchanged.
 - **Cross-platform.**
   - Detect a CLI with `<bin> --version`, never `which`.
   - Run shell commands with execa `shell: true`, never `sh -c`.
@@ -75,12 +94,14 @@ MCP Client (Claude Code)
     (summary and URL helpers);
   - `build.ts`, `synthesize.ts`, `pipeline.ts`, `status.ts`, `cancel.ts`,
     and `delegate.ts` (solo helper).
-- `src/utils/budget.ts`: presets, `UsageLedger`, over-budget results.
+- `src/utils/budget.ts`: presets, `UsageLedger`, cap sources, over-budget
+  results (cap, source, pool, reset time).
 - `src/utils/cli.ts`: `resolveCli`, `detectCli`, `runCli`, `runShell`,
   `childEnv`, billing mode.
-- `src/utils/config.ts`: `aog.config.yaml` loader. Defaults: solo,
-  balanced, subscription, agy. Claude's config `model: sonnet` is kept but
-  not wired into spawns.
+- `src/utils/config.ts`: `aog.config.yaml` loader (`loadConfigDetailed`
+  reports the file and parse errors), `DEFAULT_TIMEOUTS`. Defaults: solo,
+  balanced, subscription, agy, codex effort high / image medium. Claude's
+  config `model: sonnet` is kept but not wired into spawns.
 - `src/council/`, `src/pipeline/`, `src/worktree/`, `src/router/`,
   `src/interaction/`, `src/conflict/`, `src/dispatch/`: as in v2.0.
 - `skills/aog-switchboard/SKILL.md`: tells Claude Code when to hand off.
@@ -100,10 +121,10 @@ npm run test:run   # vitest; fixtures only, no live CLI calls
 
 | Tool | Description |
 |------|-------------|
-| `aog_consult` | Read-only second opinion (codex default). Answer + 3-line summary. |
+| `aog_consult` | Read-only second opinion (codex default, effort high). `model` / `effort` per call. Answer + 3-line summary + model/effort that ran. |
 | `aog_research` | Solo: agy web research; AOG writes `research/{slug}.md`. Path + 5-line summary. `mode: "council"` for council. |
 | `aog_image` | Codex built-in image tool → `out_path`. |
-| `aog_usage` | Today's calls per agent vs. caps. No model call. |
+| `aog_usage` | Today's calls per agent vs. caps in force, each cap's source, config file in force. No model call. |
 | `aog_build` | Solo: one claude call. `mode: "council"` for the council. |
 | `aog_synthesize` | Research → plan (claude). `then_build: true` chains into `aog_build`. |
 | `aog_pipeline` | Named multi-stage YAML pipeline. |

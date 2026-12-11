@@ -9,7 +9,8 @@ import { runCouncilPipeline } from "../council/pipeline.js";
 import { saveSession } from "../utils/session.js";
 import { resolveTask } from "../utils/task-file.js";
 import { noticeOnce } from "../utils/notices.js";
-import { extractSummary, extractUrls, resultFailure, summaryInstruction, unavailableFailure } from "./handoff.js";
+import { handoffTimeouts } from "../utils/config.js";
+import { extractSummary, extractUrls, resultFailure, runLabels, summaryInstruction, unavailableFailure } from "./handoff.js";
 
 interface ResearchArgs {
   question?: string;
@@ -207,7 +208,8 @@ async function runSoloResearch(
       model: args.model,
       maxTurns: args.max_turns ?? 20,
       maxBudgetUsd: args.max_budget_usd,
-      timeout: args.timeout ?? 600_000,
+      // One attempt, never retried (default 30 min; config defaults.timeouts.research).
+      timeout: args.timeout ?? handoffTimeouts(agentManager.getConfig?.()).research,
       readOnly: true,
       allowPermissionBypass: false,
       purpose: "research",
@@ -216,12 +218,15 @@ async function runSoloResearch(
   const result = progress ? await progress.withHeartbeat(agent, "research", spawnFn) : await spawnFn();
 
   const sessionPath = `.aog/sessions/${taskId}.json`;
+  const labels = runLabels(result);
   await saveSession(taskId, {
     mode: "solo",
     operation: "research",
     agent,
     question,
     output_path: outputPath,
+    model: labels.model,
+    effort: labels.effort,
     fullResult: result,
   });
 
@@ -254,6 +259,7 @@ async function runSoloResearch(
     mode: "solo",
     status: "completed",
     agent,
+    model: labels.model,
     output_path: outputPath,
     summary,
     sources: sources.length,
