@@ -13,6 +13,7 @@ import {
   type Effort,
   type ProviderLimitHit,
   type SeatRefusal,
+  type StepDownInfo,
 } from "./types.js";
 import { ClaudeSpawner } from "./claude.js";
 import { CodexSpawner, codexHome, latestCodexRateLimits, type CodexRateLimits } from "./codex.js";
@@ -24,17 +25,34 @@ import { setBillingMode } from "../utils/cli.js";
 import { UsageLedger, resolveBudget, defaultLedgerDir, formatMinutes, type Clock } from "../utils/budget.js";
 import { classifyLimitText } from "../utils/limits.js";
 import { SeatStore, type SeatRecord } from "../utils/seats.js";
+import {
+  DEFAULT_STEP_DOWN,
+  describeWindows,
+  readTier,
+  resolveStepDown,
+  tierModel,
+  type ResolvedStepDown,
+  type StepTier,
+  type TierReading,
+} from "../utils/stepdown.js";
+
+/** Reads codex's newest limit windows; injected in tests so they never read the real ~/.codex. */
+export type CodexLimitsReader = (now: number) => Promise<{ limits: CodexRateLimits; file_mtime: number } | null>;
+
+/** Codex step-down as aog_usage shows it. */
+export interface StepDownView extends ResolvedStepDown {
+  tier: StepTier;
+  model: string; // what a call with no model of its own would run now ("requested" when normal)
+  until: string | null;
+  windows: string;
+  reading_age_minutes: number | null;
+  last_switch: { ts: string; from: string | undefined; to: string | undefined; detail: string | undefined } | null;
+}
 
 const MIN = 60_000;
 const AGENT_IDS: AgentId[] = ["claude", "codex", "gemini"];
-/**
- * `enabled` turned off by hand. YAML 1.2 reads `no` and `off` as strings, and
- * people quote "false": all of these count, so a seat meant to be off is off.
- */
-export function isDisabledValue(v: unknown): boolean {
-  if (v === false || v === 0) return true;
-  return typeof v === "string" && /^(?:false|no|off|0|disabled?)$/i.test(v.trim());
-}
+import { isDisabledValue } from "../utils/disabled.js";
+export { isDisabledValue };
 
 const realClock: Clock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
 
@@ -123,13 +141,16 @@ export class AgentManager {
   private machineFingerprint: string | null = null;
   private machineError: string | null = null;
   private clock: Clock;
+  private stepDown: ResolvedStepDown = { ...DEFAULT_STEP_DOWN };
+  private readCodexLimits: CodexLimitsReader;
   readonly ledger: UsageLedger;
   readonly seats: SeatStore;
 
-  constructor(private projectRoot: string, opts: { clock?: Clock; home?: string } = {}) {
+  constructor(private projectRoot: string, opts: { clock?: Clock; home?: string; codexLimits?: CodexLimitsReader } = {}) {
     this.stateDir = join(projectRoot, ".aog");
     const home = opts.home ?? defaultLedgerDir();
     this.clock = opts.clock ?? realClock;
+    this.readCodexLimits = opts.codexLimits ?? ((now) => latestCodexRateLimits(codexHome(), now));
     // One machine-wide ledger ($AOG_HOME or ~/.aog), entries tagged with this project.
     this.ledger = new UsageLedger(home, resolveBudget(), this.clock, projectRoot);
     // Machine-wide seat state shared by every AOG server (provider suspensions only).
@@ -264,6 +285,7 @@ export class AgentManager {
     const warnings: string[] = [];
     this.codexEffort = configEffort(config.agents.codex?.effort, DEFAULT_CODEX_EFFORT, "agents.codex.effort", warnings);
     this.codexImageEffort = configEffort(config.agents.codex?.image_effort, DEFAULT_CODEX_IMAGE_EFFORT, "agents.codex.image_effort", warnings);
+    this.stepDown = resolveStepDown(config.agents.codex?.step_down, warnings);
     this.configWarnings = warnings;
     for (const w of warnings) noticeOnce(`config-warning:${w}`, `[aog] ${w}`);
   }
@@ -372,15 +394,98 @@ export class AgentManager {
       return stamp(admit.refuse);
     }
 
-    // 3. Caps and spacing, then the call. One attempt; never retried.
+    // 3. Codex near its plan limits: a lower-usage model, not a refusal.
+    const step = agent === "codex" ? await this.codexStepDown(meta.purpose, spawnOptions.model) : null;
+    const runOptions: SpawnOptions = step ? { ...spawnOptions, model: step.model } : spawnOptions;
+    const runMeta = step ? { ...meta, options: runOptions, stepDown: step } : meta;
+
+    // 4. Caps (only if a config sets one) and spacing, then the call. One attempt; never retried.
     const startedAt = this.clock.now();
     try {
-      const result = await this.ledger.run(agent, meta, async () => this.withLimit(await spawner.spawn(spawnOptions)));
+      const result = await this.ledger.run(agent, runMeta, async () => this.withLimit(await spawner.spawn(runOptions)));
       await this.settle(agent, result, { probe: admit.probe, callId, startedAt });
-      return stamp(result);
+      return stamp(step ? { ...result, stepDown: step, warnings: [step.reason, ...(result.warnings ?? [])] } : result);
     } finally {
       if (admit.probe) await this.seats.releaseLease(agent, callId).catch(() => {});
     }
+  }
+
+  /**
+   * Read codex's plan windows, log a tier change, and say which model this
+   * call should run instead of the requested one (null: run as requested).
+   * Images keep their model: the image tool's cost does not depend on it.
+   * Never throws: any problem runs the requested model.
+   */
+  private async codexStepDown(purpose: string, requested: string | undefined): Promise<StepDownInfo | null> {
+    const cfg = this.stepDown;
+    if (!cfg.enabled) return null;
+    try {
+      const now = this.clock.now();
+      const latest = await this.readCodexLimits(now).catch(() => null);
+      const reading = readTier(latest?.limits ?? null, now, cfg.threshold_percent);
+      await this.noteTier(reading, cfg, purpose);
+      if (reading.tier === "normal" || purpose === "image") return null;
+      const model = tierModel(reading.tier, requested, cfg);
+      if (!model || model === requested) return null;
+      const window = reading.tier === "weekly" ? "weekly window" : "5-hour window";
+      const used = Math.round((reading.tier === "weekly" ? reading.weekly : reading.five_hour)?.used_percent ?? 0);
+      const back = reading.until ? `; back to ${requested ?? "codex's default"} after ${localTime(reading.until)} local, when the window resets` : "";
+      return {
+        tier: reading.tier,
+        requested_model: requested ?? null,
+        model,
+        five_hour_percent: reading.five_hour?.used_percent ?? null,
+        weekly_percent: reading.weekly?.used_percent ?? null,
+        until: reading.until,
+        reason: `codex ran ${model} instead of ${requested ?? "its default model"}: the plan's ${window} is ${used}% used (step-down at ${cfg.threshold_percent}%)${back}.`,
+      };
+    } catch (error) {
+      console.error(`[aog] codex step-down skipped (${(error as Error).message}); running the requested model.`);
+      return null;
+    }
+  }
+
+  /** Log a step-down tier change once (machine-wide), against the last one logged. */
+  private async noteTier(reading: TierReading, cfg: ResolvedStepDown, purpose: string): Promise<void> {
+    const last = await this.ledger.lastSwitch("codex").catch(() => null);
+    const from = (last?.to_tier ?? "normal") as StepTier;
+    if (from === reading.tier) return;
+    const model = reading.tier === "weekly" ? cfg.weekly_model : reading.tier === "five_hour" ? cfg.five_hour_model : "requested";
+    const detail = reading.tier === "normal"
+      ? `codex back to the requested model: ${describeWindows(reading)}`
+      : `codex steps down to ${model}: ${describeWindows(reading)}; threshold ${cfg.threshold_percent}%` +
+        (reading.until ? `; until ${localTime(reading.until)} local` : "");
+    await this.ledger.logSwitch("codex", this.binaryFor("codex"), {
+      from,
+      to: reading.tier,
+      model,
+      five_hour_percent: reading.five_hour?.used_percent ?? null,
+      weekly_percent: reading.weekly?.used_percent ?? null,
+      until: reading.until,
+      detail,
+      purpose,
+    }).catch(() => {});
+    console.error(`[aog] ${detail}`);
+  }
+
+  /** The codex step-down now, for aog_usage (reads the windows; logs nothing). */
+  async codexStepDownView(): Promise<StepDownView> {
+    await this.refreshConfig();
+    const cfg = this.stepDown;
+    const now = this.clock.now();
+    const latest = await this.readCodexLimits(now).catch(() => null);
+    const reading = readTier(latest?.limits ?? null, now, cfg.threshold_percent);
+    const last = await this.ledger.lastSwitch("codex").catch(() => null);
+    const tier = cfg.enabled ? reading.tier : "normal";
+    return {
+      ...cfg,
+      tier,
+      model: tier === "weekly" ? cfg.weekly_model : tier === "five_hour" ? cfg.five_hour_model : "requested",
+      until: cfg.enabled ? reading.until : null,
+      windows: latest ? describeWindows(reading) : "no codex limit reading on this machine yet",
+      reading_age_minutes: latest ? Math.max(0, Math.round((now - latest.file_mtime) / MIN)) : null,
+      last_switch: last ? { ts: last.ts, from: last.from_tier, to: last.to_tier, detail: last.detail } : null,
+    };
   }
 
   /** Tag a failed call whose error text is a provider limit (codex tags its own, with a reset time). */
@@ -556,7 +661,7 @@ export class AgentManager {
   /** Codex's account limit windows from the newest rollout on this machine (display only). */
   async codexLimits(): Promise<(CodexRateLimits & { source: string; age_minutes: number }) | null> {
     const now = this.clock.now();
-    const latest = await latestCodexRateLimits(codexHome(), now);
+    const latest = await this.readCodexLimits(now).catch(() => null);
     if (!latest) return null;
     return {
       ...latest.limits,

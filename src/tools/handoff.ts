@@ -70,7 +70,11 @@ export function runLabels(result: AgentResult): { model: string; effort: string 
   const ran = result.ran;
   const why = ran?.source ?? "not reported";
   const req = result.requested;
-  const model = ran?.model ?? (req?.model ? `${req.model} (requested; ${why})` : `default (${why})`);
+  // A step-down changed the model AOG asked for; never label the caller's model as what ran.
+  const asked = result.stepDown
+    ? `${result.stepDown.model} (step-down from ${result.stepDown.requested_model ?? "the default"}; ${why})`
+    : null;
+  const model = ran?.model ?? asked ?? (req?.model ? `${req.model} (requested; ${why})` : `default (${why})`);
   const effort = ran?.effort ?? (req?.effort ? `${req.effort} (requested; not reported)` : null);
   return { model, effort };
 }

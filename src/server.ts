@@ -304,7 +304,8 @@ export async function createServer(): Promise<AogServer> {
     "aog_consult",
     "One read-only second opinion from another model (codex by default, at high effort). One call; returns the answer, a " +
     "3-line summary, and the model and effort that ran. Pass `model` / `effort` to choose; xhigh only when asked. " +
-    "Use for high-stakes or irreversible changes, or when the user asks. " +
+    "Use for high-stakes or irreversible changes, or when the user asks. Near codex's plan limits AOG runs a lower-usage " +
+    "codex model and says so in `warnings`. " +
     "status 'suspended' (provider limit; says when it resets) or 'disabled' (turned off by the user) means it was not called.",
     ConsultSchema,
     async (args, extra) => {
@@ -331,7 +332,8 @@ export async function createServer(): Promise<AogServer> {
   server.tool(
     "aog_usage",
     "Today's AOG calls per agent (no daily caps unless a config sets one), where any cap came from, which config file is in force, " +
-    "each seat's state (ok, disabled by hand, or suspended by a provider limit with its reset), and codex's limit windows (no agent is called).",
+    "each seat's state (ok, disabled by hand, or suspended by a provider limit with its reset), codex's limit windows, and the " +
+    "lower-usage codex model in force when a window is near its limit (no agent is called).",
     UsageSchema,
     async () => {
       await fresh();

@@ -2,7 +2,8 @@ import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import type { AgentId, AgentResult, OverBudgetInfo, SpawnOptions } from "../agents/types.js";
+import type { AgentId, AgentResult, OverBudgetInfo, SpawnOptions, StepDownInfo } from "../agents/types.js";
+import type { StepTier } from "./stepdown.js";
 
 /**
  * Per-agent call budget and spacing.
@@ -22,6 +23,10 @@ import type { AgentId, AgentResult, OverBudgetInfo, SpawnOptions } from "../agen
  *   tool, model, duration). Over-cap calls log one "over_budget" event.
  *   Counts are read back from the file, so caps survive restarts.
  *   "Today" is the local calendar day.
+ * - A codex model step-down tier change logs one "model_switch" event
+ *   (machine-wide, so six servers log it once between them, give or take a
+ *   race). Calls run on a stepped-down model carry model_requested and
+ *   step_down on their start event.
  */
 
 /** Directory of the machine-wide ledger. */
@@ -88,7 +93,8 @@ export type UsageStatus = AgentResult["status"] | "refused";
 
 export interface UsageEvent {
   // suspended / disabled: refused by seat state before spawning; never counted.
-  event: "start" | "finish" | "over_budget" | "suspended" | "disabled";
+  // model_switch: the codex step-down tier changed (not a call; never counted).
+  event: "start" | "finish" | "over_budget" | "suspended" | "disabled" | "model_switch";
   call_id: string;
   ts: string; // ISO time of this event
   day: string; // local YYYY-MM-DD of the call's start
@@ -107,6 +113,25 @@ export interface UsageEvent {
   error_kind?: string | null; // finish: provider_quota / provider_auth when the failure was a provider limit
   tokens_in?: number | null;
   tokens_out?: number | null;
+  model_requested?: string | null; // start: the caller's model when a step-down replaced it
+  step_down?: StepTier; // start: the tier that replaced it
+  from_tier?: StepTier; // model_switch
+  to_tier?: StepTier; // model_switch
+  five_hour_percent?: number | null; // model_switch: as codex reported it
+  weekly_percent?: number | null; // model_switch
+  until?: string | null; // model_switch: reset of the window that set the tier
+  detail?: string; // model_switch: one line for people
+}
+
+export interface ModelSwitch {
+  from: StepTier;
+  to: StepTier;
+  model: string; // the tier's model, or "requested" for normal
+  five_hour_percent: number | null;
+  weekly_percent: number | null;
+  until: string | null;
+  detail: string;
+  purpose: string;
 }
 
 interface CallView {
@@ -248,7 +273,7 @@ export class UsageLedger {
    */
   run(
     agent: AgentId,
-    meta: { binary: string; purpose: string; options: SpawnOptions },
+    meta: { binary: string; purpose: string; options: SpawnOptions; stepDown?: StepDownInfo },
     call: () => Promise<AgentResult>
   ): Promise<AgentResult> {
     return this.withLock(agent, async () => {
@@ -266,6 +291,7 @@ export class UsageLedger {
         model: meta.options.model ?? "default",
         effort: meta.options.effort ?? null,
         task_id: meta.options.taskId,
+        ...(meta.stepDown ? { model_requested: meta.stepDown.requested_model, step_down: meta.stepDown.tier } : {}),
       };
 
       if (cap !== null && used >= cap) {
@@ -333,6 +359,39 @@ export class UsageLedger {
       }
       await finish(result.notSpawned ? "refused" : result.status, result);
       return result;
+    });
+  }
+
+  /** The last model_switch logged for an agent on this machine, or null. */
+  async lastSwitch(agent: AgentId): Promise<UsageEvent | null> {
+    const events = await this.readEvents();
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i].event === "model_switch" && events[i].agent === agent) return events[i];
+    }
+    return null;
+  }
+
+  /** Log a step-down tier change. Not a call; never counts against a cap. */
+  async logSwitch(agent: AgentId, binary: string, s: ModelSwitch): Promise<void> {
+    const now = this.clock.now();
+    await this.append({
+      event: "model_switch",
+      call_id: randomUUID(),
+      ts: new Date(now).toISOString(),
+      day: localDay(now),
+      project: this.project,
+      agent,
+      binary,
+      tool: s.purpose,
+      model: s.model,
+      task_id: "model_switch",
+      duration_ms: 0,
+      from_tier: s.from,
+      to_tier: s.to,
+      five_hour_percent: s.five_hour_percent,
+      weekly_percent: s.weekly_percent,
+      until: s.until,
+      detail: s.detail,
     });
   }
 

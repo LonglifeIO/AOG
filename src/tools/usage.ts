@@ -12,9 +12,10 @@ function windowLine(w: LimitWindow): string {
 }
 
 /**
- * aog_usage — today's calls per agent against the caps in force (machine-wide
- * ledger), where each cap came from, which config file is in force, plus the
- * real Gemini quota from `agy usage --json`. No model call.
+ * aog_usage — today's calls per agent (machine-wide ledger; no caps unless a
+ * config sets one), which config file is in force, the real Gemini quota from
+ * `agy usage --json`, and codex's limit windows with the model step-down they
+ * call for. No model call.
  */
 export async function handleUsage(agentManager: AgentManager): Promise<Record<string, unknown>> {
   // Pick up a config file created or edited since the last call.
@@ -67,6 +68,19 @@ export async function handleUsage(agentManager: AgentManager): Promise<Record<st
     if (windows.length) lines.push(`codex limits (newest rollout, ${codexLimits.age_minutes} min old): ${windows.join("; ")}`);
   }
 
+  // Codex model step-down near the plan's limits (replaces the daily caps).
+  const step = await agentManager.codexStepDownView?.().catch(() => null);
+  if (step) {
+    const ladder = `5-hour ≥${step.threshold_percent}% → ${step.five_hour_model}, weekly ≥${step.threshold_percent}% → ${step.weekly_model}`;
+    if (!step.enabled) lines.push(`codex step-down: off (agents.codex.step_down in the config); calls run the requested model`);
+    else if (step.tier === "normal") lines.push(`codex step-down: none now, calls run the requested model (${step.windows}; ${ladder})`);
+    else {
+      const until = step.until ? ` until ${localTime(step.until)} local` : "";
+      lines.push(`codex step-down: ${step.model}${until} (${step.windows}; ${ladder})`);
+    }
+    if (step.last_switch) lines.push(`codex last model switch ${localTime(step.last_switch.ts)}: ${step.last_switch.detail ?? `${step.last_switch.from} → ${step.last_switch.to}`}`);
+  }
+
   const caps_in_force = Object.fromEntries(
     Object.entries(s.agents).map(([agent, u]) => [agent, { cap: u.cap, source: u.cap_source }])
   );
@@ -82,6 +96,7 @@ export async function handleUsage(agentManager: AgentManager): Promise<Record<st
     ...(seats ? { seats } : {}),
     ...(quota ? { gemini_quota: quota } : {}),
     ...(codexLimits ? { provider_limits: { codex: codexLimits } } : {}),
+    ...(step ? { codex_step_down: step } : {}),
     log_path: s.log_path,
   };
 }

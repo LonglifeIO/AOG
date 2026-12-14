@@ -49,6 +49,11 @@ by name.
   the user the one-line reason and carry on yourself. Do not call it again.
   For `over_budget` (only when a project config sets a cap), say which cap
   and when it resets (both are in the reason).
+- **Step-down.** Near the Codex plan's 5-hour or weekly limit (90% by
+  default), AOG runs a lower-usage Codex model instead of the one asked for,
+  and goes back after the window resets. The reply's `warnings` says which
+  model ran and until when: tell the user in one line, and don't retry to get
+  the bigger model.
 - **`suspended` or `disabled`: the seat is closed.** Tell the user the reason
   in one line and do the work yourself.
   - `suspended`: the provider reported a usage limit or a sign-in failure.

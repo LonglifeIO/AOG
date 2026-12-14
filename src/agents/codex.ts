@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { open, readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -161,28 +161,55 @@ export async function readCodexRateLimits(home: string, threadId: string, times:
   return null;
 }
 
+/** Rollouts dated within this many days are searched: one weekly window plus a day. */
+export const LIMITS_LOOKBACK_DAYS = 8;
+/** Only the end of a rollout is read; codex writes rate_limits after every model turn. */
+const LIMITS_TAIL_BYTES = 1_048_576;
+/** Rollouts tried, newest first, before giving up (a fresh one may have no turn yet). */
+const LIMITS_MAX_FILES = 6;
+
+async function readTail(path: string, size: number, bytes: number): Promise<string> {
+  if (size <= bytes) return readFile(path, "utf-8");
+  const fh = await open(path, "r");
+  try {
+    const buf = Buffer.alloc(bytes);
+    const { bytesRead } = await fh.read(buf, 0, bytes, size - bytes);
+    // The first line is likely cut; the parser skips it.
+    return buf.subarray(0, bytesRead).toString("utf-8");
+  } finally {
+    await fh.close();
+  }
+}
+
 /**
- * Account-level limit windows from the newest rollout on this machine (any
- * thread: AOG's, another session's, interactive use), for display in
- * aog_usage. Reads only the rate_limits fields. Never used to block or
- * clear a seat.
+ * Account-level limit windows from the newest rollout on this machine that
+ * carries them (any thread: AOG's, another session's, interactive use).
+ * Read before each codex call for the model step-down (utils/stepdown.ts)
+ * and shown in aog_usage. Reads only the rate_limits fields, from the end of
+ * the file. Never used to block or clear a seat. Best effort: null on any
+ * problem.
  */
 export async function latestCodexRateLimits(
   home: string,
   now: number
 ): Promise<{ limits: CodexRateLimits; file_mtime: number } | null> {
   try {
-    let newest: { path: string; mtime: number } | null = null;
-    for (const dir of dayDirs(home, [now, now - 86_400_000])) {
+    const times = Array.from({ length: LIMITS_LOOKBACK_DAYS }, (_, i) => now - i * 86_400_000);
+    const files: { path: string; mtime: number; size: number }[] = [];
+    for (const dir of dayDirs(home, times)) {
       for (const n of await readdir(dir).catch(() => [] as string[])) {
         if (!n.startsWith("rollout-") || !n.endsWith(".jsonl")) continue;
         const s = await stat(join(dir, n)).catch(() => null);
-        if (s && (!newest || s.mtimeMs > newest.mtime)) newest = { path: join(dir, n), mtime: s.mtimeMs };
+        if (s?.isFile()) files.push({ path: join(dir, n), mtime: s.mtimeMs, size: s.size });
       }
     }
-    if (!newest) return null;
-    const limits = parseRolloutRateLimits(await readFile(newest.path, "utf-8"));
-    return limits ? { limits, file_mtime: newest.mtime } : null;
+    files.sort((a, b) => b.mtime - a.mtime);
+    for (const f of files.slice(0, LIMITS_MAX_FILES)) {
+      const text = await readTail(f.path, f.size, LIMITS_TAIL_BYTES).catch(() => "");
+      const limits = parseRolloutRateLimits(text);
+      if (limits) return { limits, file_mtime: f.mtime };
+    }
+    return null;
   } catch {
     return null;
   }

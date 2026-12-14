@@ -142,6 +142,19 @@ export interface AgentResult {
   limit?: ProviderLimitHit;
   // Set on suspended / disabled refusals.
   seat?: SeatRefusal;
+  // Set by AgentManager.spawn when codex ran a lower-usage model near the plan's limits.
+  stepDown?: StepDownInfo;
+}
+
+/** A codex call moved to a lower-usage model because a plan window was near its limit. */
+export interface StepDownInfo {
+  tier: "five_hour" | "weekly";
+  requested_model: string | null; // null: the CLI's default
+  model: string; // what AOG ran instead
+  five_hour_percent: number | null;
+  weekly_percent: number | null;
+  until: string | null; // ISO reset of the window that set the tier
+  reason: string;
 }
 
 export type LimitKind = "provider_quota" | "provider_auth";
@@ -363,6 +376,8 @@ export interface AogConfig {
       // aog_image (default "medium"). xhigh is refused here: only a call can ask for it.
       effort?: Effort;
       image_effort?: Effort;
+      // Model step-down near the plan's limits (src/utils/stepdown.ts). false turns it off.
+      step_down?: boolean | { enabled?: boolean; threshold_percent?: number; five_hour_model?: string; weekly_model?: string };
     };
     gemini?: {
       enabled: boolean;
