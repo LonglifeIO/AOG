@@ -103,9 +103,9 @@ provider suspension → caps (only if set) and the spacing wait →
 
 ## Checks run
 
-- `npm run lint`: clean. `npx vitest run`: 280 passed, 1 skipped (the
-  existing live Gemini integration test). 46 new tests in
-  `src/__tests__/stepdown.test.ts`.
+- `npm run lint`: clean. `npx vitest run`: 282 passed, 1 skipped (the
+  existing live Gemini integration test), three runs in a row. 48 new tests
+  in `src/__tests__/stepdown.test.ts`.
 - Live, read-only (no model call): the new build read codex 5-hour 49%,
   weekly 10% → normal tier, requested model runs.
 - Live calls through the new build, threshold forced low, temp ledger:
@@ -118,6 +118,33 @@ provider suspension → caps (only if set) and the spacing wait →
   - Not run live: the gemini 5-hour tier (the weekly reading was higher, so
     it could not be forced alone; `gemini-4-carbon-high` has completed 23
     earlier AOG calls), and a live revert (unit-tested with a moved clock).
+
+## Release prep (3.1.0, not pushed or published)
+
+- Version 3.1.0 in `package.json`, the lockfile and `SERVER_VERSION`;
+  `CHANGELOG.md` added (3.1.0, with a short 3.0.0 entry: 3.0.0 is on GitHub
+  but was never published to npm, which still has 2.0.1).
+- The `aog_council` alias is now due for removal in 4.0.0, not 3.1.0:
+  removing a tool breaks callers, which a minor version shouldn't.
+- Step-down thresholds are config keys with 90 as the documented default:
+  `agents.<codex|gemini>.step_down.five_hour_percent` and `weekly_percent`,
+  or `threshold_percent` for both (README "Limits").
+- Safety checks before publishing:
+  - Secret patterns (OpenAI, GitHub, Google, Slack, npm and AWS keys,
+    private keys, bearer tokens, password/token assignments): none in the
+    HEAD tree, in the lines the branch adds, or in the npm package files.
+    No gitleaks or trufflehog was installed, so these were regex checks.
+  - Personal data (names, email, home paths, IP addresses) and the
+    maintainer's other project names: none in the branch's added lines or
+    in the package. Fixture paths are already scrubbed to `C:\Users\USER`.
+    An earlier draft of this note named a local folder and the plan type;
+    those lines were rewritten out of the unpushed commits before release.
+  - No `.aog/` state, `usage.jsonl`, `seats.json`, `aog.config.yaml` or
+    `research/` output is tracked (`.gitignore` covers them).
+  - `npm pack --dry-run`: 68 files, 94 KB packed: `dist/` (no tests),
+    skills, templates, README, LICENSE, `package.json`. `CHANGELOG.md` is
+    not in the package (the `files` list leaves it out); the README links
+    to it with a relative link.
 
 ## Open
 
