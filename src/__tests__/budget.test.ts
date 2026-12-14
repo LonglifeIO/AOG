@@ -44,16 +44,27 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("budget presets", () => {
-  it("balanced is the default: codex 10, gemini 5, claude uncapped; spacing gemini 30s, codex 10s", () => {
+  it("no daily caps by default (since 3.1); spacing gemini 30s, codex 10s", () => {
     const b = resolveBudget();
     expect(b.preset).toBe("balanced");
-    expect(b.caps).toEqual({ claude: null, codex: 10, gemini: 5 });
+    expect(b.caps).toEqual({ claude: null, codex: null, gemini: null });
+    expect(b.capSources.codex).toBe("AOG default: no cap");
     expect(b.intervals).toEqual({ claude: 0, codex: 10, gemini: 30 });
   });
 
-  it("per-agent overrides win over the preset", () => {
-    const b = resolveBudget({ preset: "lean", max_calls_per_day: { gemini: 1, claude: 50 }, min_interval_seconds: { codex: 0 } });
-    expect(b.caps).toEqual({ claude: 50, codex: 4, gemini: 1 });
+  it("presets still parse but set no caps (a preset: deep file is uncapped)", () => {
+    for (const preset of ["lean", "balanced", "deep"] as const) {
+      const b = resolveBudget({ preset }, "aog.config.yaml");
+      expect(b.preset).toBe(preset);
+      expect(b.caps).toEqual({ claude: null, codex: null, gemini: null });
+      expect(b.capSources.gemini).toBe(`AOG default: no cap (preset ${preset} sets none since AOG 3.1)`);
+    }
+  });
+
+  it("an explicit max_calls_per_day still sets a cap (opt-in runaway guard)", () => {
+    const b = resolveBudget({ preset: "lean", max_calls_per_day: { gemini: 1, claude: 50 }, min_interval_seconds: { codex: 0 } }, "aog.config.yaml");
+    expect(b.caps).toEqual({ claude: 50, codex: null, gemini: 1 });
+    expect(b.capSources.gemini).toBe("budget.max_calls_per_day.gemini in aog.config.yaml");
     expect(b.intervals.codex).toBe(0);
   });
 
@@ -64,9 +75,9 @@ describe("budget presets", () => {
 });
 
 describe("daily cap", () => {
-  it("a sixth gemini call in a day under balanced is refused, not made", async () => {
+  it("with an explicit cap of 5, a sixth gemini call in a day is refused, not made", async () => {
     const clock = fakeClock();
-    const ledger = new UsageLedger(dir, resolveBudget({ preset: "balanced" }), clock);
+    const ledger = new UsageLedger(dir, resolveBudget({ max_calls_per_day: { gemini: 5 } }), clock);
     const call = vi.fn(async () => {
       clock.t += 1000;
       return okResult("gemini");
@@ -79,7 +90,7 @@ describe("daily cap", () => {
     expect(results.slice(0, 5).every((r) => r.status === "completed")).toBe(true);
     expect(results[5].status).toBe("over_budget");
     expect(results[5].notSpawned).toBe(true);
-    expect(results[5].result).toMatch(/^over budget: gemini daily cap reached, 5\/5 calls today \(cap from preset balanced \(built-in default\)/);
+    expect(results[5].result).toMatch(/^over budget: gemini daily cap reached, 5\/5 calls today \(cap from budget\.max_calls_per_day\.gemini;/);
     expect(results[5].result).toContain("budget.max_calls_per_day.gemini");
   });
 
@@ -127,6 +138,18 @@ describe("daily cap", () => {
       expect((await ledger.run("claude", meta("task"), async () => okResult("claude"))).status).toBe("completed");
     }
     expect(clock.slept).toEqual([]);
+  });
+
+  it("codex and gemini are uncapped by default too: a 30th call in a day is made", async () => {
+    const clock = fakeClock();
+    const ledger = new UsageLedger(dir, resolveBudget({ min_interval_seconds: { codex: 0, gemini: 0 } }), clock);
+    for (const agent of ["codex", "gemini"] as const) {
+      for (let i = 0; i < 30; i++) {
+        expect((await ledger.run(agent, meta("consult"), async () => okResult(agent))).status).toBe("completed");
+      }
+    }
+    const lines = readFileSync(join(dir, "usage.jsonl"), "utf-8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines.some((l) => l.event === "over_budget")).toBe(false);
   });
 });
 
@@ -213,13 +236,13 @@ describe("usage log", () => {
     expect((await ledger.summary()).agents.gemini.calls).toBe(2);
   });
 
-  it("summary reports today's calls against caps", async () => {
+  it("summary reports today's calls (no cap by default)", async () => {
     const clock = fakeClock();
     const ledger = new UsageLedger(dir, resolveBudget(), clock);
     await ledger.run("codex", meta("consult"), async () => okResult("codex"));
     const s = await ledger.summary();
     expect(s.preset).toBe("balanced");
-    expect(s.agents.codex).toMatchObject({ calls: 1, this_project: 1, cap: 10, remaining: 9, min_interval_seconds: 10 });
+    expect(s.agents.codex).toMatchObject({ calls: 1, this_project: 1, cap: null, remaining: null, min_interval_seconds: 10 });
     expect(s.agents.claude).toMatchObject({ calls: 0, cap: null, remaining: null });
   });
 });

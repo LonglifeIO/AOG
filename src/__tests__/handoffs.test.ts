@@ -174,7 +174,7 @@ describe("aog_image", () => {
 });
 
 describe("aog_usage", () => {
-  it("reports today's calls against caps without calling any agent", async () => {
+  it("reports today's calls (uncapped by default) without calling any agent", async () => {
     const dir = mkdtempSync(join(tmpdir(), "aog-usage-"));
     try {
       const ledger = new UsageLedger(dir, resolveBudget());
@@ -183,9 +183,9 @@ describe("aog_usage", () => {
       const r = await handleUsage({ ledger } as any);
       expect(r.preset).toBe("balanced");
       expect(r.summary).toEqual([
-        "claude: 0 calls, uncapped (cap from preset balanced (built-in default))",
-        "codex: 1/10 (cap from preset balanced (built-in default)), ≥10s apart",
-        "gemini: 0/5 (cap from preset balanced (built-in default)), ≥30s apart",
+        "claude: 0 calls today, uncapped (AOG default: no cap)",
+        "codex: 1 calls today, uncapped (AOG default: no cap), ≥10s apart",
+        "gemini: 0 calls today, uncapped (AOG default: no cap), ≥30s apart",
       ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });

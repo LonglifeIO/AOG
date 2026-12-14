@@ -33,10 +33,10 @@ export async function handleUsage(agentManager: AgentManager): Promise<Record<st
     for (const w of config.warnings) lines.push(`config note: ${w}`);
   }
   for (const [agent, u] of Object.entries(s.agents)) {
-    const count = u.cap === null ? `${u.calls} calls, uncapped` : `${u.calls}/${u.cap}`;
+    const count = u.cap === null ? `${u.calls} calls today, uncapped (${u.cap_source})` : `${u.calls}/${u.cap} (cap from ${u.cap_source})`;
     const spacing = u.min_interval_seconds ? `, ≥${u.min_interval_seconds}s apart` : "";
     const here = u.calls !== u.this_project ? ` (${u.this_project} from this project)` : "";
-    lines.push(`${agent}: ${count} (cap from ${u.cap_source})${spacing}${here}`);
+    lines.push(`${agent}: ${count}${spacing}${here}`);
   }
 
   // Seats: manual disables and provider suspensions (machine-wide).

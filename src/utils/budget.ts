@@ -7,8 +7,11 @@ import type { AgentId, AgentResult, OverBudgetInfo, SpawnOptions } from "../agen
 /**
  * Per-agent call budget and spacing.
  *
- * - max_calls_per_day: daily cap per agent (null = uncapped). A call over
- *   the cap is not made; the caller gets an "over_budget" result.
+ * - max_calls_per_day: optional daily cap per agent. AOG sets none by
+ *   default (since 3.1; codex steps down to cheaper models near its plan
+ *   limits instead, see utils/stepdown.ts). A project may still set one as a
+ *   runaway guard. A call over a cap is not made; the caller gets an
+ *   "over_budget" result.
  * - min_interval_seconds: calls to one agent run one at a time, and each
  *   starts at least this long after the previous one ended.
  * - One ledger per machine: ~/.aog/usage.jsonl (or $AOG_HOME/usage.jsonl),
@@ -42,12 +45,12 @@ export interface ResolvedBudget {
   capSources: Record<AgentId, string>;
 }
 
-// Starting guesses; tune after real use. Claude carries the load: uncapped.
-export const BUDGET_PRESETS: Record<BudgetPreset, Record<AgentId, number | null>> = {
-  lean: { claude: null, codex: 4, gemini: 2 },
-  balanced: { claude: null, codex: 10, gemini: 5 },
-  deep: { claude: null, codex: 25, gemini: 12 },
-};
+/**
+ * Presets set no caps (since 3.1; they used to mean codex 4/10/25 and
+ * gemini 2/5/12 a day). The names are still accepted so older config files
+ * keep working.
+ */
+export const BUDGET_PRESETS: readonly BudgetPreset[] = ["lean", "balanced", "deep"];
 
 export const DEFAULT_INTERVALS: Record<AgentId, number> = {
   claude: 0,
@@ -63,13 +66,12 @@ const AGENTS: AgentId[] = ["claude", "codex", "gemini"];
  * where each cap came from.
  */
 export function resolveBudget(cfg: BudgetConfig = {}, origin: string | null = null): ResolvedBudget {
-  const presetSet = Boolean(cfg.preset && cfg.preset in BUDGET_PRESETS);
+  const presetSet = Boolean(cfg.preset && BUDGET_PRESETS.includes(cfg.preset));
   const preset: BudgetPreset = presetSet ? cfg.preset! : "balanced";
-  const caps = { ...BUDGET_PRESETS[preset] };
+  const caps: Record<AgentId, number | null> = { claude: null, codex: null, gemini: null };
   const intervals = { ...DEFAULT_INTERVALS };
-  const presetSource =
-    presetSet && origin ? `preset ${preset} in ${origin}` : origin ? `preset ${preset} (default; not set in ${origin})` : `preset ${preset} (built-in default)`;
-  const capSources = { claude: presetSource, codex: presetSource, gemini: presetSource } as Record<AgentId, string>;
+  const noCap = presetSet ? `AOG default: no cap (preset ${preset} sets none since AOG 3.1)` : "AOG default: no cap";
+  const capSources = { claude: noCap, codex: noCap, gemini: noCap } as Record<AgentId, string>;
   for (const a of AGENTS) {
     const cap = cfg.max_calls_per_day?.[a];
     if (cap === null || (typeof cap === "number" && cap >= 0)) {

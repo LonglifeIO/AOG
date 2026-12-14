@@ -149,7 +149,7 @@ describe("1. codex effort: high by default, medium for images, xhigh only per ca
 describe("2. config reload without a restart; caps in force and their source", () => {
   it("a config file created after startup is picked up by the next call", async () => {
     const { m, fakes } = await managerWithFakes(root);
-    expect(m.ledger.getBudget().caps.codex).toBe(10);
+    expect(m.ledger.getBudget().caps.codex).toBeNull();
     writeFileSync(join(root, "aog.config.yaml"), "budget:\n  max_calls_per_day:\n    codex: 0\n");
     const r = await m.spawn("codex", { prompt: "q", cwd: root, taskId: "a", purpose: "consult" });
     expect(r.status).toBe("over_budget");
@@ -165,8 +165,8 @@ describe("2. config reload without a restart; caps in force and their source", (
     const caps = u.caps_in_force as Record<string, { cap: number | null; source: string }>;
     expect(caps.codex).toEqual({ cap: 100, source: "budget.max_calls_per_day.codex in aog.config.yaml" });
     expect(caps.gemini.cap).toBe(50);
-    // The file sets no preset, so the preset must not be credited to it.
-    expect(caps.claude.source).toBe("preset balanced (default; not set in aog.config.yaml)");
+    // The file sets no claude cap, so none is credited to it.
+    expect(caps.claude).toEqual({ cap: null, source: "AOG default: no cap" });
     expect((u.summary as string[]).join("\n")).toMatch(/codex: 0\/100.*budget\.max_calls_per_day\.codex/);
   });
 
@@ -174,7 +174,7 @@ describe("2. config reload without a restart; caps in force and their source", (
     const { m } = await managerWithFakes(root);
     const u = await handleUsage(m);
     expect((u.config as { path: string | null }).path).toBeNull();
-    expect((u.caps_in_force as Record<string, { source: string }>).codex.source).toBe("preset balanced (built-in default)");
+    expect((u.caps_in_force as Record<string, { cap: number | null; source: string }>).codex).toEqual({ cap: null, source: "AOG default: no cap" });
   });
 
   it("an invalid edit keeps the last good config and says so", async () => {

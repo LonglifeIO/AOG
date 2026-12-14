@@ -1,14 +1,15 @@
 ---
 name: aog-switchboard
-description: How Claude Code should use the AOG MCP tools. Do the work yourself; hand off to Codex (aog_consult, aog_image) or Gemini (aog_research) only in the cases listed here, one hand-off at a time, within the daily budget.
+description: How Claude Code should use the AOG MCP tools. Do the work yourself; hand off to Codex (aog_consult, aog_image) or Gemini (aog_research) only in the cases listed here, one hand-off at a time.
 compatibility: claude
 ---
 
 # AOG switchboard
 
-You do the work. AOG gives you three hand-offs to other models, and each one
-costs a scarce call from a daily budget. Codex and Gemini calls are limited;
-yours are not.
+You do the work. AOG gives you three hand-offs to other models. They draw on
+the user's Codex and Gemini plan limits, so use them where they help, not out
+of habit. AOG sets no daily call cap; a project's `aog.config.yaml` may add
+one as a runaway guard.
 
 ## Default: do it yourself
 
@@ -36,7 +37,7 @@ by name.
 | `aog_consult` | A big or longer plan, decision or review (all three seats, see above); the change is high-stakes or hard to undo (data migrations, deletes, auth, security, money, public API breaks, force-push-style git); **or** the user asks for a second opinion. | For small decisions, routine edits, style questions, or to double-check yourself out of habit. |
 | `aog_research` | The answer depends on current information you cannot get reliably: recent releases, prices, changed APIs, news. | For anything in the repo or your own knowledge. |
 | `aog_image` | The user asks for an image. | To illustrate your own answer unprompted. |
-| `aog_usage` | Before a hand-off when you suspect the budget is low, or when the user asks. | — (it makes no model call). |
+| `aog_usage` | When the user asks, or to see the plan's limit windows before a long run of hand-offs. | — (it makes no model call). |
 
 ## Rules
 
@@ -46,8 +47,8 @@ by name.
   again) without asking the user first.
 - **No retries.** If a hand-off fails, times out or returns `over_budget`, tell
   the user the one-line reason and carry on yourself. Do not call it again.
-  For `over_budget`, say which cap and when it resets (both are in the
-  reason).
+  For `over_budget` (only when a project config sets a cap), say which cap
+  and when it resets (both are in the reason).
 - **`suspended` or `disabled`: the seat is closed.** Tell the user the reason
   in one line and do the work yourself.
   - `suspended`: the provider reported a usage limit or a sign-in failure.

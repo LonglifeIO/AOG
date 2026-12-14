@@ -156,20 +156,20 @@ describe("machine-wide ledger location", () => {
 });
 
 describe("budget enforced at AgentManager.spawn", () => {
-  it("a sixth gemini call under balanced is refused with a clear message and never spawned", async () => {
+  it("with a config cap of 5, a sixth gemini call is refused with a clear message and never spawned", async () => {
     const dir = mkdtempSync(join(tmpdir(), "aog-mgr-"));
     try {
       process.env.AOG_HOME = mkdtempSync(join(dir, "home-"));
-      // Spacing off so the test does not sleep; cap stays at the balanced default (5).
-      const { m, fakes } = await managerWithFakes(dir, "budget:\n  preset: balanced\n  min_interval_seconds:\n    gemini: 0\n");
+      // Spacing off so the test does not sleep. No default cap since 3.1, so the file sets one.
+      const { m, fakes } = await managerWithFakes(dir, "budget:\n  preset: balanced\n  max_calls_per_day:\n    gemini: 5\n  min_interval_seconds:\n    gemini: 0\n");
       const results: AgentResult[] = [];
       for (let i = 0; i < 6; i++) {
         results.push(await m.spawn("gemini", { prompt: "q", cwd: dir, taskId: `t${i}`, purpose: "research" }));
       }
       expect(fakes.gemini.calls).toHaveLength(5);
       expect(results[5].status).toBe("over_budget");
-      expect(results[5].result).toMatch(/^over budget: gemini daily cap reached, 5\/5 calls today \(cap from preset balanced in aog\.config\.yaml/);
-      expect(results[5].budget?.cap_source).toBe("preset balanced in aog.config.yaml");
+      expect(results[5].result).toMatch(/^over budget: gemini daily cap reached, 5\/5 calls today \(cap from budget\.max_calls_per_day\.gemini in aog\.config\.yaml/);
+      expect(results[5].budget?.cap_source).toBe("budget.max_calls_per_day.gemini in aog.config.yaml");
     } finally {
       process.env.AOG_HOME = ledgerHome;
       rmSync(dir, { recursive: true, force: true });
