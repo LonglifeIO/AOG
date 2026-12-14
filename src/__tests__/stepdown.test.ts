@@ -18,6 +18,7 @@ import { AgentManager, type CodexLimitsReader } from "../agents/manager.js";
 import { latestCodexRateLimits, type CodexRateLimits } from "../agents/codex.js";
 import { handleUsage } from "../tools/usage.js";
 import { handleConsult } from "../tools/consult.js";
+import { handleResearch } from "../tools/research.js";
 import { DEFAULT_GEMINI_STEP_DOWN, DEFAULT_STEP_DOWN, codexWindows, geminiRank, readTier, resolveStepDown, tierModel } from "../utils/stepdown.js";
 import { agyQuotaLimits, type AgyQuota } from "../agents/agy.js";
 import type { Clock } from "../utils/budget.js";
@@ -309,6 +310,25 @@ describe("AgentManager.spawn: step-down in use", () => {
     expect(switches()).toHaveLength(1);
   });
 
+  it("a queued call picks its model when its turn comes, not when it was queued", async () => {
+    const reading = { current: limits(89, 10) };
+    const { m, codex } = await server(project(), fakeClock(), reading);
+    const realSpawn = codex.spawn.bind(codex);
+    // The first call runs long and pushes the 5-hour window over 90%.
+    codex.spawn = async (o) => {
+      const r = await realSpawn(o);
+      if (codex.calls.length === 1) reading.current = limits(95, 10);
+      return r;
+    };
+    const [a, b] = await Promise.all([consult(m, { taskId: "a" }), consult(m, { taskId: "b" })]);
+    expect(codex.calls.map((c) => c.model)).toEqual([ASTRA, SOL]);
+    expect(a.stepDown).toBeUndefined();
+    expect(b.stepDown?.model).toBe(SOL);
+    const starts = ledger().filter((e) => e.event === "start");
+    expect(starts.map((e) => e.model)).toEqual([ASTRA, SOL]);
+    expect(starts[1]).toMatchObject({ model_requested: ASTRA, step_down: "five_hour" });
+  });
+
   it("no daily cap: a 40th codex call in a day still runs", async () => {
     const { m, codex } = await server(project(), fakeClock(), { current: limits(10, 10) });
     for (let i = 0; i < 40; i++) expect((await consult(m)).status).toBe("completed");
@@ -544,5 +564,18 @@ describe("gemini: step-down in use", () => {
     const u = await handleUsage(m);
     expect((u.summary as string[]).join("\n")).toMatch(/gemini step-down: gemini-4-hydrogen-high until .* local \(5-hour window 10% used, weekly 92% used; 5-hour ≥90% → gemini-4-carbon-high, weekly ≥90% → gemini-4-hydrogen-high\)/);
     expect(u.gemini_step_down).toMatchObject({ tier: "weekly", model: HYDROGEN });
+  });
+});
+
+describe("gemini: a failed stepped-down research call still says which model ran", () => {
+  it("keeps the step-down warning on the failure reply", async () => {
+    const root = project(GEMINI_NO_SPACING);
+    const { m, gemini } = await geminiServer(root, fakeClock(), { current: agy(0.9, 0.05) });
+    const realSpawn = gemini.spawn.bind(gemini);
+    gemini.spawn = async (o) => ({ ...(await realSpawn(o)), status: "timeout", result: "Agent timed out" });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const r = await handleResearch({ question: "q" } as any, m as any, {} as never);
+    expect(r.status).toBe("timeout");
+    expect((r.warnings as string[])[0]).toMatch(/^gemini ran gemini-4-hydrogen-high instead of its default model/);
   });
 });

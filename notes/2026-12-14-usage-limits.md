@@ -58,6 +58,9 @@ provider suspension → **step-down** → caps (only if set) and spacing → cal
   after a reset runs the requested model and logs the switch back.
 - **Never up.** A caller on a step-down model keeps it; gemini families
   rank Hydrogen < Carbon < Neon. Image calls keep their model.
+- **When.** The tier is decided when the call's turn comes (after the
+  per-agent lock and spacing), so a call queued behind a long consult uses
+  the reading from when it actually starts.
 - **Fail open.** No reading or any error: the requested model runs.
 - **Logged.** One `model_switch` event per tier change in
   `~/.aog/usage.jsonl` (fields `from_tier`, `to_tier`, `model`,
@@ -97,8 +100,8 @@ provider suspension → **step-down** → caps (only if set) and spacing → cal
 
 ## Checks run
 
-- `npm run lint`: clean. `npx vitest run`: 278 passed, 1 skipped (the
-  existing live Gemini integration test). 44 new tests in
+- `npm run lint`: clean. `npx vitest run`: 280 passed, 1 skipped (the
+  existing live Gemini integration test). 46 new tests in
   `src/__tests__/stepdown.test.ts`.
 - Live, read-only (no model call): the new build read codex 5-hour 49%,
   weekly 10% → normal tier, requested model runs.
@@ -117,6 +120,11 @@ provider suspension → **step-down** → caps (only if set) and spacing → cal
 
 - The model ladders are guesses; tune them under `agents.<seat>.step_down`.
 - Effort is not stepped down, though it drives usage as much as the model.
+- Codex models have no rank: a caller who asks for a cheap model that is not
+  one of the two step models (say `gpt-5.6-luna`) is moved to the tier's
+  model. A ladder list in config would fix it if it matters.
+- A reading with no reset time never counts as reset; codex and agy have
+  always given one so far.
 - Codex freshness: use on another machine or the web shows up only after
   AOG's next codex call. `codex app-server` (`account/rateLimits/read`, after
   `initialize`) returns the same windows live in about 2 s with no model

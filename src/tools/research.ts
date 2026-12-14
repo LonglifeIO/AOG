@@ -241,7 +241,13 @@ async function runSoloResearch(
   });
 
   if (result.status !== "completed") {
-    return { taskId, mode: "solo", ...resultFailure(result), session_path: sessionPath };
+    return {
+      taskId,
+      mode: "solo",
+      ...resultFailure(result),
+      session_path: sessionPath,
+      ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+    };
   }
 
   const { body, summary } = extractSummary(result.result, 5);

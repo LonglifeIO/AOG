@@ -413,16 +413,20 @@ export class AgentManager {
       return stamp(admit.refuse);
     }
 
-    // 3. Codex or gemini near its plan limits: a lower-usage model, not a refusal.
-    const step = agent === "codex" || agent === "gemini" ? await this.stepDownFor(agent, meta.purpose, spawnOptions.model) : null;
-    const runOptions: SpawnOptions = step ? { ...spawnOptions, model: step.model } : spawnOptions;
-    const runMeta = step ? { ...meta, options: runOptions, stepDown: step } : meta;
-
-    // 4. Caps (only if a config sets one) and spacing, then the call. One attempt; never retried.
+    // 3. Caps (only if a config sets one) and spacing; then, once it is this
+    //    call's turn, the step-down (codex or gemini near its plan limits: a
+    //    lower-usage model, not a refusal); then the call. One attempt; never retried.
+    const chosen: { step: StepDownInfo | null } = { step: null };
+    const runMeta = agent === "codex" || agent === "gemini"
+      ? { ...meta, prepare: async () => (chosen.step = await this.stepDownFor(agent, meta.purpose, spawnOptions.model)) }
+      : meta;
     const startedAt = this.clock.now();
     try {
-      const result = await this.ledger.run(agent, runMeta, async () => this.withLimit(await spawner.spawn(runOptions)));
+      const result = await this.ledger.run(agent, runMeta, async () =>
+        this.withLimit(await spawner.spawn(chosen.step ? { ...spawnOptions, model: chosen.step.model } : spawnOptions))
+      );
       await this.settle(agent, result, { probe: admit.probe, callId, startedAt });
+      const step = chosen.step;
       return stamp(step ? { ...result, stepDown: step, warnings: [step.reason, ...(result.warnings ?? [])] } : result);
     } finally {
       if (admit.probe) await this.seats.releaseLease(agent, callId).catch(() => {});

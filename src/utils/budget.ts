@@ -23,7 +23,7 @@ import type { StepTier } from "./stepdown.js";
  *   tool, model, duration). Over-cap calls log one "over_budget" event.
  *   Counts are read back from the file, so caps survive restarts.
  *   "Today" is the local calendar day.
- * - A codex model step-down tier change logs one "model_switch" event
+ * - A codex or gemini model step-down tier change logs one "model_switch" event
  *   (machine-wide, so six servers log it once between them, give or take a
  *   race). Calls run on a stepped-down model carry model_requested and
  *   step_down on their start event.
@@ -93,7 +93,7 @@ export type UsageStatus = AgentResult["status"] | "refused";
 
 export interface UsageEvent {
   // suspended / disabled: refused by seat state before spawning; never counted.
-  // model_switch: the codex step-down tier changed (not a call; never counted).
+  // model_switch: the codex or gemini step-down tier changed (not a call; never counted).
   event: "start" | "finish" | "over_budget" | "suspended" | "disabled" | "model_switch";
   call_id: string;
   ts: string; // ISO time of this event
@@ -117,7 +117,7 @@ export interface UsageEvent {
   step_down?: StepTier; // start: the tier that replaced it
   from_tier?: StepTier; // model_switch
   to_tier?: StepTier; // model_switch
-  five_hour_percent?: number | null; // model_switch: as codex reported it
+  five_hour_percent?: number | null; // model_switch: as the provider reported it
   weekly_percent?: number | null; // model_switch
   until?: string | null; // model_switch: reset of the window that set the tier
   detail?: string; // model_switch: one line for people
@@ -269,11 +269,12 @@ export class UsageLedger {
 
   /**
    * Gate one agent call: refuse when over the daily cap, otherwise wait
-   * out the spacing interval, log start, run, log finish.
+   * out the spacing interval, run `prepare` (the model step-down, decided
+   * now that it is this call's turn), log start, run, log finish.
    */
   run(
     agent: AgentId,
-    meta: { binary: string; purpose: string; options: SpawnOptions; stepDown?: StepDownInfo },
+    meta: { binary: string; purpose: string; options: SpawnOptions; prepare?: () => Promise<StepDownInfo | null> },
     call: () => Promise<AgentResult>
   ): Promise<AgentResult> {
     return this.withLock(agent, async () => {
@@ -282,7 +283,7 @@ export class UsageLedger {
       const used = calls.filter((c) => c.day === today).length;
       const cap = this.budget.caps[agent];
       const callId = randomUUID();
-      const base = {
+      const base: Pick<UsageEvent, "call_id" | "project" | "agent" | "binary" | "tool" | "model" | "effort" | "task_id" | "model_requested" | "step_down"> = {
         call_id: callId,
         project: this.project,
         agent,
@@ -291,7 +292,6 @@ export class UsageLedger {
         model: meta.options.model ?? "default",
         effort: meta.options.effort ?? null,
         task_id: meta.options.taskId,
-        ...(meta.stepDown ? { model_requested: meta.stepDown.requested_model, step_down: meta.stepDown.tier } : {}),
       };
 
       if (cap !== null && used >= cap) {
@@ -326,6 +326,9 @@ export class UsageLedger {
           waited = wait;
         }
       }
+
+      const step = meta.prepare ? await meta.prepare().catch(() => null) : null;
+      if (step) Object.assign(base, { model: step.model, model_requested: step.requested_model, step_down: step.tier });
 
       const start = this.clock.now();
       const day = localDay(start);
