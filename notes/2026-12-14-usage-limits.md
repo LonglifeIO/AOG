@@ -17,17 +17,19 @@ the detail: why, what changed, how it was checked, and what is still open.
   still, and revert when each window resets; log each switch. Then the same
   for Gemini.
 
-## What changed (branch `usage-stepdown`, local commits)
+## What changed (branch `usage-stepdown`)
 
-1. `0dd5052` Remove fixed daily call caps.
+1. Remove fixed daily call caps.
    - Presets set no caps; `budget.max_calls_per_day.<agent>` still works as
      an opt-in guard (one project keeps 100/50 as a runaway guard; a
      `preset: deep` file is now uncapped).
    - `aog_usage`, tool descriptions and the switchboard skill drop the
      daily-budget wording.
-2. `6e906ab` Codex step-down.
-3. `f7e0a3d` Gemini step-down, from `agy usage --json`.
+2. Codex step-down.
+3. Gemini step-down, from `agy usage --json`.
 4. Docs: README "Limits", CLAUDE.md, ADR-018, this note.
+5. Review fix: the tier is decided when the call's turn comes; a failed
+   research reply keeps the step-down warning.
 
 Outside the repo, on the machine where this was made:
 - The installed copy of the switchboard skill was updated to match.
@@ -40,7 +42,8 @@ Outside the repo, on the machine where this was made:
 ## How it works
 
 Order in `AgentManager.spawn`: hand-disabled seat (refused, untouched) →
-provider suspension → **step-down** → caps (only if set) and spacing → call.
+provider suspension → caps (only if set) and the spacing wait →
+**step-down** (once it is the call's turn) → call.
 
 | Seat | Normal | 5-hour ≥ 90% | Weekly ≥ 90% |
 |------|--------|--------------|--------------|
@@ -57,10 +60,8 @@ provider suspension → **step-down** → caps (only if set) and spacing → cal
 - **Revert.** A window past its reset time counts as 0%, so the first call
   after a reset runs the requested model and logs the switch back.
 - **Never up.** A caller on a step-down model keeps it; gemini families
-  rank Hydrogen < Carbon < Neon. Image calls keep their model.
-- **When.** The tier is decided when the call's turn comes (after the
-  per-agent lock and spacing), so a call queued behind a long consult uses
-  the reading from when it actually starts.
+  rank Hydrogen < Carbon < Neon. Image calls keep their model (an
+  assumption: the image tool's cost is taken not to depend on the model).
 - **Fail open.** No reading or any error: the requested model runs.
 - **Logged.** One `model_switch` event per tier change in
   `~/.aog/usage.jsonl` (fields `from_tier`, `to_tier`, `model`,

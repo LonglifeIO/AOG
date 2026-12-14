@@ -23,8 +23,10 @@ Amends ADR-015 (budgets) and ADR-017 (order in `spawn()`).
    `budget.max_calls_per_day.<agent>` stays as an opt-in runaway guard.
    Spacing is unchanged.
 2. **Step down near a limit.** Order in `spawn()`: disabled, suspended,
-   step-down, caps (if any) and spacing, then the call. Before each codex or
-   gemini call AOG reads the seat's windows:
+   caps (if any) and the spacing wait, then step-down, then the call. The
+   step-down runs once it is the call's turn, so a call queued behind a long
+   one uses a fresh reading. Before each codex or gemini call AOG reads the
+   seat's windows:
    - 5-hour window at or above `threshold_percent` (90): `five_hour_model`;
    - weekly window at or above it: `weekly_model` (weekly wins);
    - otherwise the requested model (or the CLI's default).
@@ -41,7 +43,8 @@ Amends ADR-015 (budgets) and ADR-017 (order in `spawn()`).
    the requested model runs. The step-down never refuses a call.
 5. **Never move a call up.** A caller already on a step-down model keeps it;
    gemini families are ranked Hydrogen < Carbon < Neon and a caller at or
-   below the tier's family keeps its model. Image calls keep their model.
+   below the tier's family keeps its model. Image calls keep their model, on
+   the assumption that the image tool's cost does not depend on it.
 6. **Say it and log it.** The caller's model stays in `requested`; the
    reason (model, window, percent, until when) goes in `warnings` and
    `stepDown`. Each tier change writes one `model_switch` event to the

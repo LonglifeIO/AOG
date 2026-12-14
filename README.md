@@ -205,7 +205,8 @@ asked for:
 - **Never moved up:** a caller who asked for a step-down model already keeps
   it. For gemini, a model at or below the tier's family (Hydrogen < Carbon <
   Neon) is kept too.
-- **Images** keep their model: the image tool's cost doesn't depend on it.
+- **Images** keep their model, on the assumption that the image tool's cost
+  doesn't depend on it.
 - **Where the windows come from:**
   - codex: the `rate_limits` fields codex writes into its rollout files, from
     the newest one on this machine that has them (only the end of the file

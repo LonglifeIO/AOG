@@ -450,7 +450,7 @@ export class AgentManager {
   /**
    * Read the seat's plan windows, log a tier change, and say which model this
    * call should run instead of the requested one (null: run as requested).
-   * Images keep their model: the image tool's cost does not depend on it.
+   * Images keep their model (assumed: the image tool's cost does not depend on it).
    * Never throws: any problem runs the requested model.
    */
   private async stepDownFor(agent: StepAgent, purpose: string, requested: string | undefined): Promise<StepDownInfo | null> {

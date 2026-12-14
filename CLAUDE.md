@@ -35,7 +35,8 @@ MCP Client (Claude Code)
   call, council included.
 - **No daily caps; step-down instead (ADR-018).** Presets set no caps (still
   parsed); `budget.max_calls_per_day.<agent>` is an opt-in guard. After the
-  seat checks, `spawn` reads the seat's plan windows and, at
+  seat checks, the cap check and the spacing wait (a `prepare` hook in
+  `UsageLedger.run`), `spawn` reads the seat's plan windows and, at
   `threshold_percent` (90) of the 5-hour window, runs `five_hour_model`; of
   the weekly window, `weekly_model` (weekly wins). Defaults: codex
   `gpt-6.2-sol` / `gpt-6-luna`; gemini `gemini-4-carbon-high` /
@@ -44,7 +45,8 @@ MCP Client (Claude Code)
     tail read; `latestCodexRateLimits`); gemini from `agy usage --json`
     (`agyQuotaLimits`; a check under a minute old is reused).
   - A window past its `resets_at` counts as 0%, which is how calls revert.
-    No reading: the requested model runs. Images keep their model. A call is
+    No reading: the requested model runs. Images keep their model (assumed
+    not to change the image tool's cost). A call is
     never moved up (`tierModel`; gemini families ranked).
   - The caller's model stays in `requested`; the reason goes in `warnings`
     and `stepDown`. Each tier change logs one `model_switch` ledger event
