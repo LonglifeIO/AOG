@@ -1,0 +1,40 @@
+# Changelog
+
+## 3.1.0 (2026-12-14)
+
+No daily call caps. Near a plan's limits AOG runs a lower-usage model
+instead, and goes back after the window resets. See ADR-018 and the README's
+"Limits" section.
+
+- **Removed:** the fixed daily caps (codex 4/10/25, gemini 2/5/12 by preset).
+  Presets still parse but set no caps. `budget.max_calls_per_day.<agent>`
+  still works as an opt-in runaway guard.
+- **Added: model step-down** for the codex and gemini seats.
+  - At `five_hour_percent` (default 90) of the plan's 5-hour window: codex
+    `gpt-6.2-sol`, gemini `gemini-4-carbon-high`.
+  - At `weekly_percent` (default 90) of the weekly window: codex
+    `gpt-6-luna`, gemini `gemini-4-hydrogen-high`.
+  - Windows come from codex's rollout `rate_limits` and from
+    `agy usage --json`; no model call. A window past its reset counts as 0%.
+  - Configurable per seat under `agents.<codex|gemini>.step_down`
+    (`threshold_percent` sets both windows; `false` turns it off).
+  - The reply's `warnings` names the model that ran and why. Each tier change
+    logs one `model_switch` event in the usage ledger.
+- **`aog_usage`** shows each seat's windows, the model in force and the last
+  switch.
+- **Switchboard skill** no longer describes hand-offs as a scarce daily
+  budget.
+- **Changed:** the `aog_council` alias is now due for removal in 4.0.0, not
+  3.1.0, because removing a tool breaks callers.
+
+## 3.0.0 (2026-12-11, not published to npm)
+
+The switchboard line: solo by default, three hand-offs (`aog_consult`,
+`aog_research` via `agy`, `aog_image`), a machine-wide usage ledger, seat
+suspension on provider limits, manual seat disables, codex effort defaults
+and config reload without a restart. See the README's "Changed defaults"
+tables and ADR-015 to ADR-017.
+
+## 2.0.1 and earlier
+
+See the git tags `v1.0.0` to `v2.0.1`.

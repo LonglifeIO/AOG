@@ -51,7 +51,7 @@ export async function forwardDeprecatedCouncil(
 ): Promise<Record<string, unknown>> {
   noticeOnce(
     "deprecation-aog-council",
-    `[aog] "aog_council" is deprecated; use "aog_build" with mode: "council". Forwarding now. Removed in v3.1.0.`
+    `[aog] "aog_council" is deprecated; use "aog_build" with mode: "council". Forwarding now. Removed in v4.0.0.`
   );
   return handleBuild(
     {
@@ -213,7 +213,7 @@ const CancelSchema = {
 };
 
 // Deprecation alias for v1.x `aog_council`. Forwards to aog_build with
-// mode=council. Remove in v3.1.0.
+// mode=council. Remove in v4.0.0.
 const DeprecatedCouncilSchema = {
   task: z.string().optional(),
   task_file: z.string().optional(),
@@ -377,11 +377,11 @@ export async function createServer(): Promise<AogServer> {
     }
   );
 
-  // === Deprecated alias (removed in v3.1.0) ===
+  // === Deprecated alias (removed in v4.0.0) ===
 
   server.tool(
     "aog_council",
-    "[DEPRECATED — use aog_build with mode: 'council'] Forwards to aog_build with mode='council'. Removed in v3.1.0.",
+    "[DEPRECATED — use aog_build with mode: 'council'] Forwards to aog_build with mode='council'. Removed in v4.0.0.",
     DeprecatedCouncilSchema,
     async (args, extra) => {
       await fresh();

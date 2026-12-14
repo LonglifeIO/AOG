@@ -393,6 +393,6 @@ describe("server version", () => {
     const { SERVER_VERSION } = await import("../server.js");
     const pkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "package.json"), "utf-8"));
     expect(SERVER_VERSION).toBe(pkg.version);
-    expect(SERVER_VERSION).toBe("3.0.0");
+    expect(SERVER_VERSION).toBe("3.1.0");
   });
 });

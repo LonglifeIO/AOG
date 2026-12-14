@@ -2,7 +2,7 @@
 
 ## Status
 
-`main`, package version 3.0.0 (npm still has 2.0.1). AOG is a
+Package version 3.1.0 (npm has 2.0.1 until it is published). AOG is a
 switchboard: the MCP client (Claude Code) does the work itself, and AOG
 gives it three hand-offs (no daily caps; a model step-down near each plan's
 limits, see ADR-018):
@@ -172,7 +172,7 @@ npm run test:run   # vitest; fixtures only, no live CLI calls
 | `aog_synthesize` | Research → plan (claude). `then_build: true` chains into `aog_build`. |
 | `aog_pipeline` | Named multi-stage YAML pipeline. |
 | `aog_status` / `aog_cancel` | Inspect / stop a session. |
-| `aog_council` | **Deprecated alias** → `aog_build` mode=council. Removed in v3.1.0. |
+| `aog_council` | **Deprecated alias** → `aog_build` mode=council. Removed in v4.0.0 (removing a tool breaks callers). |
 
 ## Conventions
 
