@@ -166,8 +166,16 @@ describe("model for a tier", () => {
 });
 
 describe("config: agents.codex.step_down", () => {
-  it("defaults: on, 90%, sol then luna", () => {
-    expect(resolveStepDown(undefined)).toEqual({ enabled: true, threshold_percent: 90, five_hour_model: SOL, weekly_model: LUNA });
+  it("defaults: on, 90% of each window, sol then luna", () => {
+    expect(resolveStepDown(undefined)).toEqual({ enabled: true, five_hour_percent: 90, weekly_percent: 90, five_hour_model: SOL, weekly_model: LUNA });
+  });
+
+  it("thresholds: threshold_percent sets both; five_hour_percent / weekly_percent set one each and win", () => {
+    expect(resolveStepDown({ threshold_percent: 80 })).toMatchObject({ five_hour_percent: 80, weekly_percent: 80 });
+    expect(resolveStepDown({ weekly_percent: 75 })).toMatchObject({ five_hour_percent: 90, weekly_percent: 75 });
+    expect(resolveStepDown({ threshold_percent: 80, five_hour_percent: 95 })).toMatchObject({ five_hour_percent: 95, weekly_percent: 80 });
+    expect(readTier(limits(85, 10), T0, { five_hour_percent: 80, weekly_percent: 95 }).tier).toBe("five_hour");
+    expect(readTier(limits(10, 85), T0, { five_hour_percent: 80, weekly_percent: 95 }).tier).toBe("normal");
   });
 
   it("false, or enabled: no/off/false, turns it off", () => {
@@ -177,9 +185,9 @@ describe("config: agents.codex.step_down", () => {
   });
 
   it("custom threshold and models; bad values keep the defaults with a warning", () => {
-    expect(resolveStepDown({ threshold_percent: 80, five_hour_model: "gpt-6.1-terra" })).toMatchObject({ threshold_percent: 80, five_hour_model: "gpt-6.1-terra", weekly_model: LUNA });
+    expect(resolveStepDown({ threshold_percent: 80, five_hour_model: "gpt-6.1-terra" })).toMatchObject({ five_hour_percent: 80, weekly_percent: 80, five_hour_model: "gpt-6.1-terra", weekly_model: LUNA });
     const w: string[] = [];
-    expect(resolveStepDown({ threshold_percent: 150, weekly_model: "rm -rf /" }, w)).toMatchObject({ threshold_percent: 90, weekly_model: LUNA });
+    expect(resolveStepDown({ threshold_percent: 150, weekly_model: "rm -rf /" }, w)).toMatchObject({ five_hour_percent: 90, weekly_percent: 90, weekly_model: LUNA });
     expect(w).toHaveLength(2);
   });
 });
@@ -282,6 +290,14 @@ describe("AgentManager.spawn: step-down in use", () => {
     expect(switches()).toEqual([]);
   });
 
+  it("custom thresholds and models from the config (per window)", async () => {
+    const root = project("agents:\n  codex:\n    step_down:\n      weekly_percent: 70\nbudget:\n  min_interval_seconds:\n    codex: 0\n");
+    const { m, codex } = await server(root, fakeClock(), { current: limits(85, 72) });
+    const r = await consult(m);
+    expect(codex.calls[0].model).toBe(LUNA);
+    expect(r.warnings?.[0]).toMatch(/weekly window is 72% used \(step-down at 70%\)/);
+  });
+
   it("custom threshold and models from the config", async () => {
     const root = project("agents:\n  codex:\n    step_down:\n      threshold_percent: 50\n      five_hour_model: gpt-6.1-terra\nbudget:\n  min_interval_seconds:\n    codex: 0\n");
     const { m, codex } = await server(root, fakeClock(), { current: limits(55, 10) });
@@ -320,10 +336,13 @@ describe("AgentManager.spawn: step-down in use", () => {
       if (codex.calls.length === 1) reading.current = limits(95, 10);
       return r;
     };
-    const [a, b] = await Promise.all([consult(m, { taskId: "a" }), consult(m, { taskId: "b" })]);
+    const results = await Promise.all([consult(m, { taskId: "a" }), consult(m, { taskId: "b" })]);
+    // Whichever call gets the lock first runs astra; the one queued behind it reads 95% and runs sol.
     expect(codex.calls.map((c) => c.model)).toEqual([ASTRA, SOL]);
-    expect(a.stepDown).toBeUndefined();
-    expect(b.stepDown?.model).toBe(SOL);
+    const second = results.find((r) => r.taskId === codex.calls[1].taskId)!;
+    const first = results.find((r) => r.taskId === codex.calls[0].taskId)!;
+    expect(first.stepDown).toBeUndefined();
+    expect(second.stepDown?.model).toBe(SOL);
     const starts = ledger().filter((e) => e.event === "start");
     expect(starts.map((e) => e.model)).toEqual([ASTRA, SOL]);
     expect(starts[1]).toMatchObject({ model_requested: ASTRA, step_down: "five_hour" });
@@ -365,7 +384,7 @@ describe("what the caller sees", () => {
     const { m } = await server(project(), fakeClock(), { current: limits(48, 10) });
     const u = await handleUsage(m);
     expect((u.summary as string[]).join("\n")).toMatch(/codex step-down: none now, calls run the requested model \(5-hour window 48% used, weekly 10% used/);
-    expect(u.codex_step_down).toMatchObject({ tier: "normal", enabled: true, threshold_percent: 90 });
+    expect(u.codex_step_down).toMatchObject({ tier: "normal", enabled: true, five_hour_percent: 90, weekly_percent: 90 });
   });
 });
 

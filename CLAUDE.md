@@ -37,8 +37,9 @@ MCP Client (Claude Code)
   parsed); `budget.max_calls_per_day.<agent>` is an opt-in guard. After the
   seat checks, the cap check and the spacing wait (a `prepare` hook in
   `UsageLedger.run`), `spawn` reads the seat's plan windows and, at
-  `threshold_percent` (90) of the 5-hour window, runs `five_hour_model`; of
-  the weekly window, `weekly_model` (weekly wins). Defaults: codex
+  `five_hour_percent` (90) of the 5-hour window, runs `five_hour_model`; at
+  `weekly_percent` (90) of the weekly window, `weekly_model` (weekly wins).
+  `threshold_percent` sets both. Defaults: codex
   `gpt-6.2-sol` / `gpt-6-luna`; gemini `gemini-4-carbon-high` /
   `gemini-4-hydrogen-high` (agy's default is Neon High).
   - Windows: codex from the newest rollout with `rate_limits` (8 days back,

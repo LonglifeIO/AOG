@@ -74,12 +74,14 @@ provider suspension → caps (only if set) and the spacing wait →
   agents:
     codex:
       step_down:            # or: step_down: false
-        threshold_percent: 90
+        five_hour_percent: 90   # threshold_percent: N sets both
+        weekly_percent: 90
         five_hour_model: gpt-6.2-sol
         weekly_model: gpt-6-luna
     gemini:
       step_down:
-        threshold_percent: 90
+        five_hour_percent: 90
+        weekly_percent: 90
         five_hour_model: gemini-4-carbon-high
         weekly_model: gemini-4-hydrogen-high
   ```

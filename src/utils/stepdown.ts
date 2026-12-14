@@ -6,8 +6,9 @@ import { isDisabledValue } from "./disabled.js";
  * Instead of a daily call cap, AOG reads the plan's own limit windows before
  * each call and, near a limit, runs a lower-usage model:
  *
- * - 5-hour window at or above the threshold (default 90%): five_hour_model;
- * - weekly window at or above it: weekly_model (lower still; wins over 5-hour);
+ * - 5-hour window at or above five_hour_percent (default 90): five_hour_model;
+ * - weekly window at or above weekly_percent (default 90): weekly_model
+ *   (lower still; wins over 5-hour);
  * - a window whose reset time has passed counts as 0%, so the call after a
  *   reset goes back to the requested model with no new reading needed.
  *
@@ -25,14 +26,17 @@ export type StepAgent = "codex" | "gemini";
 
 export interface StepDownConfig {
   enabled?: unknown;
-  threshold_percent?: unknown;
+  threshold_percent?: unknown; // shorthand: sets both windows
+  five_hour_percent?: unknown;
+  weekly_percent?: unknown;
   five_hour_model?: unknown;
   weekly_model?: unknown;
 }
 
 export interface ResolvedStepDown {
   enabled: boolean;
-  threshold_percent: number;
+  five_hour_percent: number;
+  weekly_percent: number;
   five_hour_model: string;
   weekly_model: string;
 }
@@ -43,9 +47,13 @@ export interface ResolvedStepDown {
  * easier tasks". Which models use least of the plan is not published; set
  * agents.codex.step_down.* to change them.
  */
+/** Step down at 90% of a window unless the config says otherwise. */
+export const DEFAULT_THRESHOLD_PERCENT = 90;
+
 export const DEFAULT_STEP_DOWN: ResolvedStepDown = {
   enabled: true,
-  threshold_percent: 90,
+  five_hour_percent: DEFAULT_THRESHOLD_PERCENT,
+  weekly_percent: DEFAULT_THRESHOLD_PERCENT,
   five_hour_model: "gpt-6.2-sol",
   weekly_model: "gpt-6-luna",
 };
@@ -59,7 +67,8 @@ export const DEFAULT_STEP_DOWN: ResolvedStepDown = {
  */
 export const DEFAULT_GEMINI_STEP_DOWN: ResolvedStepDown = {
   enabled: true,
-  threshold_percent: 90,
+  five_hour_percent: DEFAULT_THRESHOLD_PERCENT,
+  weekly_percent: DEFAULT_THRESHOLD_PERCENT,
   five_hour_model: "gemini-4-carbon-high",
   weekly_model: "gemini-4-hydrogen-high",
 };
@@ -88,11 +97,16 @@ export function resolveStepDown(cfg: unknown, warnings: string[] = [], agent: St
   }
   const c = cfg as StepDownConfig;
   if (isDisabledValue(c.enabled)) out.enabled = false;
-  if (c.threshold_percent !== undefined) {
-    const t = c.threshold_percent;
-    if (typeof t === "number" && t > 0 && t <= 100) out.threshold_percent = t;
-    else warnings.push(`${key}.threshold_percent: "${String(t)}" is not a number from 1 to 100; using ${out.threshold_percent}.`);
-  }
+  // threshold_percent sets both windows; five_hour_percent / weekly_percent win over it.
+  const percent = (name: string, v: unknown, fallback: number): number => {
+    if (v === undefined) return fallback;
+    if (typeof v === "number" && v > 0 && v <= 100) return v;
+    warnings.push(`${key}.${name}: "${String(v)}" is not a number from 1 to 100; using ${fallback}.`);
+    return fallback;
+  };
+  const both = percent("threshold_percent", c.threshold_percent, out.five_hour_percent);
+  out.five_hour_percent = percent("five_hour_percent", c.five_hour_percent, both);
+  out.weekly_percent = percent("weekly_percent", c.weekly_percent, c.threshold_percent === undefined ? out.weekly_percent : both);
   for (const k of ["five_hour_model", "weekly_model"] as const) {
     const v = c[k];
     if (v === undefined) continue;
@@ -159,14 +173,17 @@ function windowState(w: LimitWindow | null, now: number): WindowState | null {
   };
 }
 
-/** Which tier the windows call for now. No reading: normal. */
-export function readTier(limits: CodexRateLimits | null, now: number, threshold: number): TierReading {
+export type Thresholds = Pick<ResolvedStepDown, "five_hour_percent" | "weekly_percent">;
+
+/** Which tier the windows call for now. No reading: normal. A number sets both thresholds. */
+export function readTier(limits: CodexRateLimits | null, now: number, threshold: number | Thresholds): TierReading {
+  const t = typeof threshold === "number" ? { five_hour_percent: threshold, weekly_percent: threshold } : threshold;
   if (!limits) return { tier: "normal", five_hour: null, weekly: null, until: null };
   const w = codexWindows(limits);
   const five_hour = windowState(w.five_hour, now);
   const weekly = windowState(w.weekly, now);
-  if (weekly && weekly.effective_percent >= threshold) return { tier: "weekly", five_hour, weekly, until: weekly.resets_at };
-  if (five_hour && five_hour.effective_percent >= threshold) return { tier: "five_hour", five_hour, weekly, until: five_hour.resets_at };
+  if (weekly && weekly.effective_percent >= t.weekly_percent) return { tier: "weekly", five_hour, weekly, until: weekly.resets_at };
+  if (five_hour && five_hour.effective_percent >= t.five_hour_percent) return { tier: "five_hour", five_hour, weekly, until: five_hour.resets_at };
   return { tier: "normal", five_hour, weekly, until: null };
 }
 

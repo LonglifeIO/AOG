@@ -153,7 +153,7 @@ after you create or edit it, so no restart is needed.
 | `aog_image` timeout | 10 min | `timeout` | `defaults.timeouts.image` |
 | Retries | none: one attempt per call | — | — |
 | Daily caps | none | — | `budget.max_calls_per_day.<agent>` (optional runaway guard) |
-| Model step-down | 90% of the 5-hour window: codex `gpt-6.2-sol`, gemini `gemini-4-carbon-high`; 90% of the weekly window: codex `gpt-6-luna`, gemini `gemini-4-hydrogen-high` | — | `agents.codex.step_down`, `agents.gemini.step_down` |
+| Model step-down | at 90% of the 5-hour window (`five_hour_percent`): codex `gpt-6.2-sol`, gemini `gemini-4-carbon-high`; at 90% of the weekly window (`weekly_percent`): codex `gpt-6-luna`, gemini `gemini-4-hydrogen-high` | — | `agents.codex.step_down`, `agents.gemini.step_down` |
 | Spacing between calls | codex 10 s, gemini 30 s | — | `budget.min_interval_seconds.<agent>` |
 | Inline limit for `context_file` | 120,000 bytes (macOS/Linux), 24,000 characters (Windows) | — | — (set by the OS limit on one argument) |
 
@@ -222,9 +222,19 @@ asked for:
   ledger, machine-wide. Calls run on a stepped-down model carry
   `model_requested` and `step_down` on their start event.
 - **Config:** per seat, under `agents.<codex|gemini>.step_down`:
-  `threshold_percent` (default 90), `five_hour_model`, `weekly_model`, or
-  `step_down: false` to turn it off. Which models use least of each plan is
-  not published; the defaults are a reasoned guess.
+
+  | Key | Default | Meaning |
+  |-----|---------|---------|
+  | `five_hour_percent` | `90` | Step down when the 5-hour window is this full (1–100) |
+  | `weekly_percent` | `90` | Step down further when the weekly window is this full (1–100) |
+  | `threshold_percent` | — | Shorthand that sets both; the two keys above win over it |
+  | `five_hour_model` | codex `gpt-6.2-sol`, gemini `gemini-4-carbon-high` | Model at the 5-hour tier |
+  | `weekly_model` | codex `gpt-6-luna`, gemini `gemini-4-hydrogen-high` | Model at the weekly tier |
+  | `enabled` | `true` | `false` (or `step_down: false`) turns it off |
+
+  Changes apply on the next call, no restart. A bad value keeps the default
+  and shows a note in `aog_usage`. Which models use least of each plan is
+  not published; the default models are a reasoned guess.
 
 ### Optional daily caps
 
@@ -342,13 +352,15 @@ agents:
     effort: high        # low | medium | high (default); xhigh only per call
     image_effort: medium  # aog_image (default medium)
     step_down:          # lower-usage model near the plan's limits; false turns it off
-      threshold_percent: 90
+      five_hour_percent: 90   # step down at this % of the 5-hour window
+      weekly_percent: 90      # step down further at this % of the weekly window
       five_hour_model: gpt-6.2-sol
       weekly_model: gpt-6-luna
   gemini:
     cli: agy            # agy (default) | gemini (legacy Gemini CLI)
     step_down:
-      threshold_percent: 90
+      five_hour_percent: 90
+      weekly_percent: 90
       five_hour_model: gemini-4-carbon-high
       weekly_model: gemini-4-hydrogen-high
 

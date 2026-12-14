@@ -377,7 +377,7 @@ export interface AogConfig {
       effort?: Effort;
       image_effort?: Effort;
       // Model step-down near the plan's limits (src/utils/stepdown.ts). false turns it off.
-      step_down?: boolean | { enabled?: boolean; threshold_percent?: number; five_hour_model?: string; weekly_model?: string };
+      step_down?: boolean | { enabled?: boolean; threshold_percent?: number; five_hour_percent?: number; weekly_percent?: number; five_hour_model?: string; weekly_model?: string };
     };
     gemini?: {
       enabled: boolean;
@@ -386,7 +386,7 @@ export interface AogConfig {
       // "gemini" is the legacy Gemini CLI path.
       cli?: "agy" | "gemini";
       // Model step-down near the plan's limits, read from `agy usage` (src/utils/stepdown.ts). false turns it off.
-      step_down?: boolean | { enabled?: boolean; threshold_percent?: number; five_hour_model?: string; weekly_model?: string };
+      step_down?: boolean | { enabled?: boolean; threshold_percent?: number; five_hour_percent?: number; weekly_percent?: number; five_hour_model?: string; weekly_model?: string };
     };
   };
   // "subscription" strips provider API keys from every child process so each

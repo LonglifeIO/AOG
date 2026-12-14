@@ -74,7 +74,7 @@ export async function handleUsage(agentManager: AgentManager): Promise<Record<st
     const step = await agentManager.stepDownView?.(agent).catch(() => null);
     if (!step) continue;
     steps[agent] = step;
-    const ladder = `5-hour ≥${step.threshold_percent}% → ${step.five_hour_model}, weekly ≥${step.threshold_percent}% → ${step.weekly_model}`;
+    const ladder = `5-hour ≥${step.five_hour_percent}% → ${step.five_hour_model}, weekly ≥${step.weekly_percent}% → ${step.weekly_model}`;
     if (!step.enabled) lines.push(`${agent} step-down: off (agents.${agent}.step_down in the config); calls run the requested model`);
     else if (step.tier === "normal") lines.push(`${agent} step-down: none now, calls run the requested model (${step.windows}; ${ladder})`);
     else {

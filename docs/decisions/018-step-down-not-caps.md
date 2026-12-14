@@ -27,8 +27,10 @@ Amends ADR-015 (budgets) and ADR-017 (order in `spawn()`).
    step-down runs once it is the call's turn, so a call queued behind a long
    one uses a fresh reading. Before each codex or gemini call AOG reads the
    seat's windows:
-   - 5-hour window at or above `threshold_percent` (90): `five_hour_model`;
-   - weekly window at or above it: `weekly_model` (weekly wins);
+   - 5-hour window at or above `five_hour_percent` (90): `five_hour_model`;
+   - weekly window at or above `weekly_percent` (90): `weekly_model` (weekly
+     wins). `threshold_percent` sets both. All are per seat, so others using
+     AOG can tune them for their plans.
    - otherwise the requested model (or the CLI's default).
 
    | Seat | Default | 5-hour tier | Weekly tier |

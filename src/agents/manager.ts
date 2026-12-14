@@ -459,13 +459,14 @@ export class AgentManager {
     try {
       const now = this.clock.now();
       const w = await this.stepWindows(agent, now);
-      const reading = readTier(w?.limits ?? null, now, cfg.threshold_percent);
+      const reading = readTier(w?.limits ?? null, now, cfg);
       await this.noteTier(agent, reading, cfg, purpose);
       if (reading.tier === "normal" || purpose === "image") return null;
       const model = tierModel(reading.tier, requested, cfg, STEP_RANK[agent]);
       if (!model || model === requested) return null;
       const window = reading.tier === "weekly" ? "weekly window" : "5-hour window";
       const used = Math.round((reading.tier === "weekly" ? reading.weekly : reading.five_hour)?.used_percent ?? 0);
+      const at = reading.tier === "weekly" ? cfg.weekly_percent : cfg.five_hour_percent;
       const plan = agent === "codex" ? "the Codex plan's" : "the Gemini plan's (agy)";
       const back = reading.until ? `; back to ${requested ?? `${agent}'s default`} after ${localTime(reading.until)} local, when the window resets` : "";
       return {
@@ -475,7 +476,7 @@ export class AgentManager {
         five_hour_percent: reading.five_hour?.used_percent ?? null,
         weekly_percent: reading.weekly?.used_percent ?? null,
         until: reading.until,
-        reason: `${agent} ran ${model} instead of ${requested ?? "its default model"}: ${plan} ${window} is ${used}% used (step-down at ${cfg.threshold_percent}%)${back}.`,
+        reason: `${agent} ran ${model} instead of ${requested ?? "its default model"}: ${plan} ${window} is ${used}% used (step-down at ${at}%)${back}.`,
       };
     } catch (error) {
       console.error(`[aog] ${agent} step-down skipped (${(error as Error).message}); running the requested model.`);
@@ -491,7 +492,7 @@ export class AgentManager {
     const model = reading.tier === "weekly" ? cfg.weekly_model : reading.tier === "five_hour" ? cfg.five_hour_model : "requested";
     const detail = reading.tier === "normal"
       ? `${agent} back to the requested model: ${describeWindows(reading)}`
-      : `${agent} steps down to ${model}: ${describeWindows(reading)}; threshold ${cfg.threshold_percent}%` +
+      : `${agent} steps down to ${model}: ${describeWindows(reading)}; threshold ${reading.tier === "weekly" ? cfg.weekly_percent : cfg.five_hour_percent}%` +
         (reading.until ? `; until ${localTime(reading.until)} local` : "");
     await this.ledger.logSwitch(agent, this.binaryFor(agent), {
       from,
@@ -512,7 +513,7 @@ export class AgentManager {
     const cfg = this.stepDown[agent];
     const now = this.clock.now();
     const w = await this.stepWindows(agent, now).catch(() => null);
-    const reading = readTier(w?.limits ?? null, now, cfg.threshold_percent);
+    const reading = readTier(w?.limits ?? null, now, cfg);
     const last = await this.ledger.lastSwitch(agent).catch(() => null);
     const tier = cfg.enabled ? reading.tier : "normal";
     return {
