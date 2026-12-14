@@ -18,7 +18,7 @@ import {
 import { ClaudeSpawner } from "./claude.js";
 import { CodexSpawner, codexHome, latestCodexRateLimits, type CodexRateLimits } from "./codex.js";
 import { GeminiSpawner } from "./gemini.js";
-import { AgySpawner, type AgyQuota } from "./agy.js";
+import { AgySpawner, agyQuotaLimits, type AgyQuota } from "./agy.js";
 import { DEFAULT_CONFIG, findConfigFile, loadConfigDetailed } from "../utils/config.js";
 import { noticeOnce } from "../utils/notices.js";
 import { setBillingMode } from "../utils/cli.js";
@@ -26,20 +26,26 @@ import { UsageLedger, resolveBudget, defaultLedgerDir, formatMinutes, type Clock
 import { classifyLimitText } from "../utils/limits.js";
 import { SeatStore, type SeatRecord } from "../utils/seats.js";
 import {
+  DEFAULT_GEMINI_STEP_DOWN,
   DEFAULT_STEP_DOWN,
+  STEP_RANK,
   describeWindows,
   readTier,
   resolveStepDown,
   tierModel,
   type ResolvedStepDown,
+  type StepAgent,
   type StepTier,
   type TierReading,
 } from "../utils/stepdown.js";
 
+/** A gemini quota check this recent is reused for the step-down instead of running agy usage again. */
+const QUOTA_REUSE_MS = 60_000;
+
 /** Reads codex's newest limit windows; injected in tests so they never read the real ~/.codex. */
 export type CodexLimitsReader = (now: number) => Promise<{ limits: CodexRateLimits; file_mtime: number } | null>;
 
-/** Codex step-down as aog_usage shows it. */
+/** A seat's step-down as aog_usage shows it. */
 export interface StepDownView extends ResolvedStepDown {
   tier: StepTier;
   model: string; // what a call with no model of its own would run now ("requested" when normal)
@@ -141,7 +147,8 @@ export class AgentManager {
   private machineFingerprint: string | null = null;
   private machineError: string | null = null;
   private clock: Clock;
-  private stepDown: ResolvedStepDown = { ...DEFAULT_STEP_DOWN };
+  private stepDown: Record<StepAgent, ResolvedStepDown> = { codex: { ...DEFAULT_STEP_DOWN }, gemini: { ...DEFAULT_GEMINI_STEP_DOWN } };
+  private quotaMemo: { at: number; q: AgyQuota | null } | null = null;
   private readCodexLimits: CodexLimitsReader;
   readonly ledger: UsageLedger;
   readonly seats: SeatStore;
@@ -285,7 +292,10 @@ export class AgentManager {
     const warnings: string[] = [];
     this.codexEffort = configEffort(config.agents.codex?.effort, DEFAULT_CODEX_EFFORT, "agents.codex.effort", warnings);
     this.codexImageEffort = configEffort(config.agents.codex?.image_effort, DEFAULT_CODEX_IMAGE_EFFORT, "agents.codex.image_effort", warnings);
-    this.stepDown = resolveStepDown(config.agents.codex?.step_down, warnings);
+    this.stepDown = {
+      codex: resolveStepDown(config.agents.codex?.step_down, warnings, "codex"),
+      gemini: resolveStepDown(config.agents.gemini?.step_down, warnings, "gemini"),
+    };
     this.configWarnings = warnings;
     for (const w of warnings) noticeOnce(`config-warning:${w}`, `[aog] ${w}`);
   }
@@ -303,7 +313,16 @@ export class AgentManager {
   async geminiQuota(): Promise<AgyQuota | null> {
     const spawner = this.spawners.get("gemini");
     if (!(spawner instanceof AgySpawner) || !this.available.has("gemini")) return null;
-    return spawner.quota();
+    const q = await spawner.quota();
+    this.quotaMemo = { at: this.clock.now(), q };
+    return q;
+  }
+
+  /** geminiQuota, remembered so the step-down can reuse it for a minute. Never throws. */
+  private async checkGeminiQuota(): Promise<AgyQuota | null> {
+    const q = await this.geminiQuota().catch(() => null);
+    this.quotaMemo = { at: this.clock.now(), q };
+    return q;
   }
 
   /** Name of the binary behind an agent seat (for messages). */
@@ -394,8 +413,8 @@ export class AgentManager {
       return stamp(admit.refuse);
     }
 
-    // 3. Codex near its plan limits: a lower-usage model, not a refusal.
-    const step = agent === "codex" ? await this.codexStepDown(meta.purpose, spawnOptions.model) : null;
+    // 3. Codex or gemini near its plan limits: a lower-usage model, not a refusal.
+    const step = agent === "codex" || agent === "gemini" ? await this.stepDownFor(agent, meta.purpose, spawnOptions.model) : null;
     const runOptions: SpawnOptions = step ? { ...spawnOptions, model: step.model } : spawnOptions;
     const runMeta = step ? { ...meta, options: runOptions, stepDown: step } : meta;
 
@@ -410,26 +429,41 @@ export class AgentManager {
     }
   }
 
+  /** The plan windows the step-down reads for a seat (null: no reading). */
+  private async stepWindows(agent: StepAgent, now: number): Promise<{ limits: CodexRateLimits; age_ms: number } | null> {
+    if (agent === "codex") {
+      const latest = await this.readCodexLimits(now).catch(() => null);
+      return latest ? { limits: latest.limits, age_ms: Math.max(0, now - latest.file_mtime) } : null;
+    }
+    // gemini: agy usage (no model call). Reuse a check from the last minute
+    // (research runs one just before its call) rather than a second 3 s run.
+    const memo = this.quotaMemo && now - this.quotaMemo.at < QUOTA_REUSE_MS ? this.quotaMemo : null;
+    const q = memo ? memo.q : await this.checkGeminiQuota();
+    const limits = agyQuotaLimits(q);
+    return limits ? { limits, age_ms: memo ? now - memo.at : 0 } : null;
+  }
+
   /**
-   * Read codex's plan windows, log a tier change, and say which model this
+   * Read the seat's plan windows, log a tier change, and say which model this
    * call should run instead of the requested one (null: run as requested).
    * Images keep their model: the image tool's cost does not depend on it.
    * Never throws: any problem runs the requested model.
    */
-  private async codexStepDown(purpose: string, requested: string | undefined): Promise<StepDownInfo | null> {
-    const cfg = this.stepDown;
+  private async stepDownFor(agent: StepAgent, purpose: string, requested: string | undefined): Promise<StepDownInfo | null> {
+    const cfg = this.stepDown[agent];
     if (!cfg.enabled) return null;
     try {
       const now = this.clock.now();
-      const latest = await this.readCodexLimits(now).catch(() => null);
-      const reading = readTier(latest?.limits ?? null, now, cfg.threshold_percent);
-      await this.noteTier(reading, cfg, purpose);
+      const w = await this.stepWindows(agent, now);
+      const reading = readTier(w?.limits ?? null, now, cfg.threshold_percent);
+      await this.noteTier(agent, reading, cfg, purpose);
       if (reading.tier === "normal" || purpose === "image") return null;
-      const model = tierModel(reading.tier, requested, cfg);
+      const model = tierModel(reading.tier, requested, cfg, STEP_RANK[agent]);
       if (!model || model === requested) return null;
       const window = reading.tier === "weekly" ? "weekly window" : "5-hour window";
       const used = Math.round((reading.tier === "weekly" ? reading.weekly : reading.five_hour)?.used_percent ?? 0);
-      const back = reading.until ? `; back to ${requested ?? "codex's default"} after ${localTime(reading.until)} local, when the window resets` : "";
+      const plan = agent === "codex" ? "the Codex plan's" : "the Gemini plan's (agy)";
+      const back = reading.until ? `; back to ${requested ?? `${agent}'s default`} after ${localTime(reading.until)} local, when the window resets` : "";
       return {
         tier: reading.tier,
         requested_model: requested ?? null,
@@ -437,25 +471,25 @@ export class AgentManager {
         five_hour_percent: reading.five_hour?.used_percent ?? null,
         weekly_percent: reading.weekly?.used_percent ?? null,
         until: reading.until,
-        reason: `codex ran ${model} instead of ${requested ?? "its default model"}: the plan's ${window} is ${used}% used (step-down at ${cfg.threshold_percent}%)${back}.`,
+        reason: `${agent} ran ${model} instead of ${requested ?? "its default model"}: ${plan} ${window} is ${used}% used (step-down at ${cfg.threshold_percent}%)${back}.`,
       };
     } catch (error) {
-      console.error(`[aog] codex step-down skipped (${(error as Error).message}); running the requested model.`);
+      console.error(`[aog] ${agent} step-down skipped (${(error as Error).message}); running the requested model.`);
       return null;
     }
   }
 
-  /** Log a step-down tier change once (machine-wide), against the last one logged. */
-  private async noteTier(reading: TierReading, cfg: ResolvedStepDown, purpose: string): Promise<void> {
-    const last = await this.ledger.lastSwitch("codex").catch(() => null);
+  /** Log a step-down tier change once (machine-wide), against the last one logged for the seat. */
+  private async noteTier(agent: StepAgent, reading: TierReading, cfg: ResolvedStepDown, purpose: string): Promise<void> {
+    const last = await this.ledger.lastSwitch(agent).catch(() => null);
     const from = (last?.to_tier ?? "normal") as StepTier;
     if (from === reading.tier) return;
     const model = reading.tier === "weekly" ? cfg.weekly_model : reading.tier === "five_hour" ? cfg.five_hour_model : "requested";
     const detail = reading.tier === "normal"
-      ? `codex back to the requested model: ${describeWindows(reading)}`
-      : `codex steps down to ${model}: ${describeWindows(reading)}; threshold ${cfg.threshold_percent}%` +
+      ? `${agent} back to the requested model: ${describeWindows(reading)}`
+      : `${agent} steps down to ${model}: ${describeWindows(reading)}; threshold ${cfg.threshold_percent}%` +
         (reading.until ? `; until ${localTime(reading.until)} local` : "");
-    await this.ledger.logSwitch("codex", this.binaryFor("codex"), {
+    await this.ledger.logSwitch(agent, this.binaryFor(agent), {
       from,
       to: reading.tier,
       model,
@@ -468,22 +502,22 @@ export class AgentManager {
     console.error(`[aog] ${detail}`);
   }
 
-  /** The codex step-down now, for aog_usage (reads the windows; logs nothing). */
-  async codexStepDownView(): Promise<StepDownView> {
+  /** A seat's step-down now, for aog_usage (reads the windows; logs nothing). */
+  async stepDownView(agent: StepAgent): Promise<StepDownView> {
     await this.refreshConfig();
-    const cfg = this.stepDown;
+    const cfg = this.stepDown[agent];
     const now = this.clock.now();
-    const latest = await this.readCodexLimits(now).catch(() => null);
-    const reading = readTier(latest?.limits ?? null, now, cfg.threshold_percent);
-    const last = await this.ledger.lastSwitch("codex").catch(() => null);
+    const w = await this.stepWindows(agent, now).catch(() => null);
+    const reading = readTier(w?.limits ?? null, now, cfg.threshold_percent);
+    const last = await this.ledger.lastSwitch(agent).catch(() => null);
     const tier = cfg.enabled ? reading.tier : "normal";
     return {
       ...cfg,
       tier,
       model: tier === "weekly" ? cfg.weekly_model : tier === "five_hour" ? cfg.five_hour_model : "requested",
       until: cfg.enabled ? reading.until : null,
-      windows: latest ? describeWindows(reading) : "no codex limit reading on this machine yet",
-      reading_age_minutes: latest ? Math.max(0, Math.round((now - latest.file_mtime) / MIN)) : null,
+      windows: w ? describeWindows(reading) : `no ${agent} limit reading yet`,
+      reading_age_minutes: w ? Math.round(w.age_ms / MIN) : null,
       last_switch: last ? { ts: last.ts, from: last.from_tier, to: last.to_tier, detail: last.detail } : null,
     };
   }
@@ -539,7 +573,7 @@ export class AgentManager {
 
       // Past the reset. Gemini on agy has a free check (agy usage, no model call).
       if (agent === "gemini") {
-        const q = await this.geminiQuota().catch(() => null);
+        const q = await this.checkGeminiQuota();
         if (q?.ok && !q.exhausted) {
           await this.seats.clear(agent, "recovered: agy usage shows capacity", now);
           return go;
@@ -574,7 +608,7 @@ export class AgentManager {
       if (result.limit) {
         let providerReset = result.limit.resets_at;
         if (!providerReset && agent === "gemini") {
-          const q = await this.geminiQuota().catch(() => null);
+          const q = await this.checkGeminiQuota();
           providerReset = q?.ok ? q.exhausted?.reset_time ?? null : null;
         }
         const { base, max } = this.cooldowns();

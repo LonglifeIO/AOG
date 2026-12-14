@@ -1,4 +1,5 @@
 import { mkdtemp, readdir, rm } from "node:fs/promises";
+import type { CodexRateLimits, LimitWindow } from "./codex.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentSpawner, AgentResult, SpawnOptions } from "./types.js";
@@ -229,6 +230,25 @@ export function parseAgyUsage(stdout: string, exitCode = 0, stderr = ""): AgyQuo
   }));
   const exhausted = gemini.find((b) => Number.isFinite(b.remaining_fraction) && b.remaining_fraction <= 0) ?? null;
   return { ok: true, gemini, exhausted };
+}
+
+/**
+ * The Gemini 5-hour and weekly buckets as limit windows (used % = 1 minus the
+ * remaining fraction), in the shape the step-down reads for codex too. null
+ * when agy gave no usable bucket.
+ */
+export function agyQuotaLimits(q: AgyQuota | null): CodexRateLimits | null {
+  if (!q?.ok) return null;
+  const window = (minutes: number, match: RegExp): LimitWindow | null => {
+    const b = q.gemini.find((x) => match.test(x.window) || match.test(x.id));
+    if (!b || !Number.isFinite(b.remaining_fraction)) return null;
+    const used = Math.round((1 - Math.min(1, Math.max(0, b.remaining_fraction))) * 1000) / 10;
+    return { used_percent: used, window_minutes: minutes, resets_at: b.reset_time };
+  };
+  const primary = window(300, /(^|-)5h$/i);
+  const secondary = window(10080, /weekly/i);
+  if (!primary && !secondary) return null;
+  return { primary, secondary, plan_type: null, reached: null };
 }
 
 export function formatAgyQuota(q: AgyQuota): string {

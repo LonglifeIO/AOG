@@ -14,8 +14,8 @@ function windowLine(w: LimitWindow): string {
 /**
  * aog_usage — today's calls per agent (machine-wide ledger; no caps unless a
  * config sets one), which config file is in force, the real Gemini quota from
- * `agy usage --json`, and codex's limit windows with the model step-down they
- * call for. No model call.
+ * `agy usage --json`, codex's limit windows, and the model step-down each
+ * seat's windows call for. No model call.
  */
 export async function handleUsage(agentManager: AgentManager): Promise<Record<string, unknown>> {
   // Pick up a config file created or edited since the last call.
@@ -68,17 +68,20 @@ export async function handleUsage(agentManager: AgentManager): Promise<Record<st
     if (windows.length) lines.push(`codex limits (newest rollout, ${codexLimits.age_minutes} min old): ${windows.join("; ")}`);
   }
 
-  // Codex model step-down near the plan's limits (replaces the daily caps).
-  const step = await agentManager.codexStepDownView?.().catch(() => null);
-  if (step) {
+  // Model step-down near each plan's limits (replaces the daily caps).
+  const steps: Record<string, unknown> = {};
+  for (const agent of ["codex", "gemini"] as const) {
+    const step = await agentManager.stepDownView?.(agent).catch(() => null);
+    if (!step) continue;
+    steps[agent] = step;
     const ladder = `5-hour ≥${step.threshold_percent}% → ${step.five_hour_model}, weekly ≥${step.threshold_percent}% → ${step.weekly_model}`;
-    if (!step.enabled) lines.push(`codex step-down: off (agents.codex.step_down in the config); calls run the requested model`);
-    else if (step.tier === "normal") lines.push(`codex step-down: none now, calls run the requested model (${step.windows}; ${ladder})`);
+    if (!step.enabled) lines.push(`${agent} step-down: off (agents.${agent}.step_down in the config); calls run the requested model`);
+    else if (step.tier === "normal") lines.push(`${agent} step-down: none now, calls run the requested model (${step.windows}; ${ladder})`);
     else {
       const until = step.until ? ` until ${localTime(step.until)} local` : "";
-      lines.push(`codex step-down: ${step.model}${until} (${step.windows}; ${ladder})`);
+      lines.push(`${agent} step-down: ${step.model}${until} (${step.windows}; ${ladder})`);
     }
-    if (step.last_switch) lines.push(`codex last model switch ${localTime(step.last_switch.ts)}: ${step.last_switch.detail ?? `${step.last_switch.from} → ${step.last_switch.to}`}`);
+    if (step.last_switch) lines.push(`${agent} last model switch ${localTime(step.last_switch.ts)}: ${step.last_switch.detail ?? `${step.last_switch.from} → ${step.last_switch.to}`}`);
   }
 
   const caps_in_force = Object.fromEntries(
@@ -96,7 +99,8 @@ export async function handleUsage(agentManager: AgentManager): Promise<Record<st
     ...(seats ? { seats } : {}),
     ...(quota ? { gemini_quota: quota } : {}),
     ...(codexLimits ? { provider_limits: { codex: codexLimits } } : {}),
-    ...(step ? { codex_step_down: step } : {}),
+    ...(steps.codex ? { codex_step_down: steps.codex } : {}),
+    ...(steps.gemini ? { gemini_step_down: steps.gemini } : {}),
     log_path: s.log_path,
   };
 }

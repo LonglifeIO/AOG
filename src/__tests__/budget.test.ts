@@ -44,7 +44,7 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("budget presets", () => {
-  it("no daily caps by default (since 3.1); spacing gemini 30s, codex 10s", () => {
+  it("no daily caps by default (since 2026-12-14); spacing gemini 30s, codex 10s", () => {
     const b = resolveBudget();
     expect(b.preset).toBe("balanced");
     expect(b.caps).toEqual({ claude: null, codex: null, gemini: null });
@@ -57,7 +57,7 @@ describe("budget presets", () => {
       const b = resolveBudget({ preset }, "aog.config.yaml");
       expect(b.preset).toBe(preset);
       expect(b.caps).toEqual({ claude: null, codex: null, gemini: null });
-      expect(b.capSources.gemini).toBe(`AOG default: no cap (preset ${preset} sets none since AOG 3.1)`);
+      expect(b.capSources.gemini).toBe(`AOG default: no cap (preset ${preset} sets none since 2026-12-14)`);
     }
   });
 

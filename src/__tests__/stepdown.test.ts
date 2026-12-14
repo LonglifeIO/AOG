@@ -1,5 +1,5 @@
 /**
- * Codex model step-down (3.1): no daily caps; near the plan's 5-hour or
+ * Codex model step-down (2026-12-14): no daily caps; near the plan's 5-hour or
  * weekly limit, codex runs a lower-usage model, and goes back after the
  * window resets. Windows are injected (never the real ~/.codex).
  */
@@ -18,7 +18,8 @@ import { AgentManager, type CodexLimitsReader } from "../agents/manager.js";
 import { latestCodexRateLimits, type CodexRateLimits } from "../agents/codex.js";
 import { handleUsage } from "../tools/usage.js";
 import { handleConsult } from "../tools/consult.js";
-import { DEFAULT_STEP_DOWN, codexWindows, readTier, resolveStepDown, tierModel } from "../utils/stepdown.js";
+import { DEFAULT_GEMINI_STEP_DOWN, DEFAULT_STEP_DOWN, codexWindows, geminiRank, readTier, resolveStepDown, tierModel } from "../utils/stepdown.js";
+import { agyQuotaLimits, type AgyQuota } from "../agents/agy.js";
 import type { Clock } from "../utils/budget.js";
 
 const MIN = 60_000;
@@ -193,7 +194,7 @@ describe("AgentManager.spawn: step-down in use", () => {
     expect(codex.calls[0].model).toBe(SOL);
     expect(r.requested?.model).toBe(ASTRA);
     expect(r.stepDown).toMatchObject({ tier: "five_hour", requested_model: ASTRA, model: SOL, five_hour_percent: 92, weekly_percent: 10 });
-    expect(r.warnings?.[0]).toMatch(/^codex ran gpt-6\.2-sol instead of gpt-6\.3-astra: the plan's 5-hour window is 92% used \(step-down at 90%\); back to gpt-6\.3-astra after .* local/);
+    expect(r.warnings?.[0]).toMatch(/^codex ran gpt-6\.2-sol instead of gpt-6\.3-astra: the Codex plan's 5-hour window is 92% used \(step-down at 90%\); back to gpt-6\.3-astra after .* local/);
 
     const start = ledger().find((e) => e.event === "start");
     expect(start).toMatchObject({ model: SOL, model_requested: ASTRA, step_down: "five_hour" });
@@ -393,5 +394,155 @@ describe("reading the windows from codex rollouts", () => {
     const codexHome = mkdtempSync(join(tmpdir(), "aog-step-codex-"));
     dirs.push(codexHome);
     expect(await latestCodexRateLimits(codexHome, T0)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Gemini: the same step-down, read from `agy usage --json` (stubbed here).
+const CARBON = DEFAULT_GEMINI_STEP_DOWN.five_hour_model;
+const HYDROGEN = DEFAULT_GEMINI_STEP_DOWN.weekly_model;
+
+/** agy usage as parseAgyUsage gives it: remaining fractions, ISO reset times. */
+function agy(fiveHourLeft: number, weeklyLeft: number, at = T0): AgyQuota {
+  return {
+    ok: true,
+    exhausted: null,
+    gemini: [
+      { id: "gemini-weekly", window: "weekly", remaining_fraction: weeklyLeft, reset_time: new Date(at + 30 * HOUR).toISOString() },
+      { id: "gemini-5h", window: "5h", remaining_fraction: fiveHourLeft, reset_time: new Date(at + 3 * HOUR).toISOString() },
+    ],
+  };
+}
+
+async function geminiServer(root: string, clock: Clock, quota: { current: AgyQuota | null }) {
+  const m = new AgentManager(root, { clock, home, codexLimits: async () => null });
+  const gemini = new FakeSpawner("gemini");
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const internals = m as any;
+  internals.spawners.set("gemini", gemini);
+  internals.available.add("gemini");
+  const checks = { n: 0 };
+  m.geminiQuota = async () => {
+    checks.n++;
+    return quota.current;
+  };
+  await m.refreshConfig();
+  return { m, gemini, checks };
+}
+
+const GEMINI_NO_SPACING = "budget:\n  min_interval_seconds:\n    gemini: 0\n";
+const research = (m: AgentManager, extra: Partial<SpawnOptions> = {}) =>
+  m.spawn("gemini", { prompt: "q", cwd: ".", taskId: "t", purpose: "research", ...extra });
+const geminiSwitches = () => switches().filter((e) => e.agent === "gemini");
+
+describe("gemini: windows from agy usage", () => {
+  it("maps the 5h and weekly buckets to used percent with their resets (live shape: 17% weekly left = 83% used)", () => {
+    const l = agyQuotaLimits(agy(0.9853, 0.1701));
+    expect(l?.primary).toMatchObject({ used_percent: 1.5, window_minutes: 300 });
+    expect(l?.secondary).toMatchObject({ used_percent: 83, window_minutes: 10080, resets_at: new Date(T0 + 30 * HOUR).toISOString() });
+    expect(readTier(l, T0, 90).tier).toBe("normal");
+  });
+
+  it("no usable answer: no reading", () => {
+    expect(agyQuotaLimits(null)).toBeNull();
+    expect(agyQuotaLimits({ ok: false, error: "signed out", kind: "auth" })).toBeNull();
+    expect(agyQuotaLimits({ ok: true, gemini: [], exhausted: null })).toBeNull();
+  });
+});
+
+describe("gemini: order Neon → Carbon → Hydrogen, never moved up", () => {
+  it("ranks the families, cheapest first", () => {
+    expect(geminiRank("gemini-4-hydrogen-xhigh")).toBe(1);
+    expect(geminiRank("gemini-4-carbon-low")).toBe(2);
+    expect(geminiRank("gemini-4-neon-high")).toBe(3);
+    expect(geminiRank("gemini-2.5-pro")).toBeNull();
+  });
+
+  it("default (agy's Neon High) and Neon step to Carbon, then Hydrogen", () => {
+    const g = DEFAULT_GEMINI_STEP_DOWN;
+    expect(tierModel("five_hour", undefined, g, geminiRank)).toBe(CARBON);
+    expect(tierModel("five_hour", "gemini-4-neon-xhigh", g, geminiRank)).toBe(CARBON);
+    expect(tierModel("weekly", "gemini-4-neon-high", g, geminiRank)).toBe(HYDROGEN);
+    expect(tierModel("weekly", "gemini-4-carbon-high", g, geminiRank)).toBe(HYDROGEN);
+  });
+
+  it("a caller already at or below the tier's family keeps its model", () => {
+    const g = DEFAULT_GEMINI_STEP_DOWN;
+    expect(tierModel("five_hour", "gemini-4-carbon-low", g, geminiRank)).toBe("gemini-4-carbon-low");
+    expect(tierModel("five_hour", "gemini-4-hydrogen-low", g, geminiRank)).toBe("gemini-4-hydrogen-low");
+    expect(tierModel("weekly", "gemini-4-hydrogen-medium", g, geminiRank)).toBe("gemini-4-hydrogen-medium");
+  });
+
+  it("config: gemini step models must be Gemini models (no Orchestrator)", () => {
+    const w: string[] = [];
+    expect(resolveStepDown({ five_hour_model: "gpt-6.2-sol", weekly_model: "gemini-pro-orchestrator" }, w, "gemini")).toMatchObject({ five_hour_model: CARBON, weekly_model: HYDROGEN });
+    expect(w).toHaveLength(2);
+    expect(resolveStepDown({ weekly_model: "gemini-4-hydrogen-low" }, [], "gemini").weekly_model).toBe("gemini-4-hydrogen-low");
+  });
+});
+
+describe("gemini: step-down in use", () => {
+  it("weekly at 92% used: research runs Hydrogen instead of agy's default, says why, logs one gemini switch", async () => {
+    const { m, gemini } = await geminiServer(project(GEMINI_NO_SPACING), fakeClock(), { current: agy(0.9, 0.08) });
+    const r = await research(m);
+    expect(gemini.calls[0].model).toBe(HYDROGEN);
+    expect(r.stepDown).toMatchObject({ tier: "weekly", requested_model: null, model: HYDROGEN, weekly_percent: 92 });
+    expect(r.warnings?.[0]).toMatch(/^gemini ran gemini-4-hydrogen-high instead of its default model: the Gemini plan's \(agy\) weekly window is 92% used \(step-down at 90%\)/);
+    expect(geminiSwitches()).toHaveLength(1);
+    expect(geminiSwitches()[0]).toMatchObject({ from_tier: "normal", to_tier: "weekly", model: HYDROGEN, binary: "gemini" });
+  });
+
+  it("5-hour at 95% used: Carbon; back to the requested model after the 5-hour reset", async () => {
+    const clock = fakeClock();
+    const quota = { current: agy(0.05, 0.5) as AgyQuota | null };
+    const { m, gemini } = await geminiServer(project(GEMINI_NO_SPACING), clock, quota);
+    await research(m, { model: "gemini-4-neon-high" });
+    expect(gemini.calls[0].model).toBe(CARBON);
+
+    clock.t = T0 + 3 * HOUR + MIN; // past the 5-hour reset
+    const r = await research(m, { model: "gemini-4-neon-high" });
+    expect(gemini.calls[1].model).toBe("gemini-4-neon-high");
+    expect(r.stepDown).toBeUndefined();
+    expect(geminiSwitches().map((e) => `${e.from_tier}→${e.to_tier}`)).toEqual(["normal→five_hour", "five_hour→normal"]);
+  });
+
+  it("reuses an agy usage check from the last minute instead of running it again", async () => {
+    const clock = fakeClock();
+    const { m, checks } = await geminiServer(project(GEMINI_NO_SPACING), clock, { current: agy(0.9, 0.5) });
+    await research(m);
+    await research(m);
+    expect(checks.n).toBe(1);
+    clock.t += 2 * MIN;
+    await research(m);
+    expect(checks.n).toBe(2);
+  });
+
+  it("no agy reading (signed out, legacy gemini CLI): the requested model runs", async () => {
+    const { m, gemini } = await geminiServer(project(GEMINI_NO_SPACING), fakeClock(), { current: null });
+    await research(m, { model: "gemini-4-neon-high" });
+    expect(gemini.calls[0].model).toBe("gemini-4-neon-high");
+  });
+
+  it("agents.gemini.step_down: false turns it off; codex is unaffected", async () => {
+    const root = project("agents:\n  gemini:\n    step_down: false\n" + GEMINI_NO_SPACING);
+    const { m, gemini } = await geminiServer(root, fakeClock(), { current: agy(0.01, 0.01) });
+    await research(m);
+    expect(gemini.calls[0].model).toBeUndefined();
+    expect(geminiSwitches()).toEqual([]);
+  });
+
+  it("a hand-disabled gemini seat is refused first: no call, no switch", async () => {
+    const root = project("agents:\n  gemini:\n    enabled: false\n");
+    const { m, gemini } = await geminiServer(root, fakeClock(), { current: agy(0.01, 0.01) });
+    expect((await research(m)).status).toBe("disabled");
+    expect(gemini.calls).toHaveLength(0);
+    expect(geminiSwitches()).toEqual([]);
+  });
+
+  it("aog_usage shows the gemini step-down line", async () => {
+    const { m } = await geminiServer(project(GEMINI_NO_SPACING), fakeClock(), { current: agy(0.9, 0.08) });
+    const u = await handleUsage(m);
+    expect((u.summary as string[]).join("\n")).toMatch(/gemini step-down: gemini-4-hydrogen-high until .* local \(5-hour window 10% used, weekly 92% used; 5-hour ≥90% → gemini-4-carbon-high, weekly ≥90% → gemini-4-hydrogen-high\)/);
+    expect(u.gemini_step_down).toMatchObject({ tier: "weekly", model: HYDROGEN });
   });
 });

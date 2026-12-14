@@ -160,7 +160,7 @@ describe("budget enforced at AgentManager.spawn", () => {
     const dir = mkdtempSync(join(tmpdir(), "aog-mgr-"));
     try {
       process.env.AOG_HOME = mkdtempSync(join(dir, "home-"));
-      // Spacing off so the test does not sleep. No default cap since 3.1, so the file sets one.
+      // Spacing off so the test does not sleep. No default cap since 2026-12-14, so the file sets one.
       const { m, fakes } = await managerWithFakes(dir, "budget:\n  preset: balanced\n  max_calls_per_day:\n    gemini: 5\n  min_interval_seconds:\n    gemini: 0\n");
       const results: AgentResult[] = [];
       for (let i = 0; i < 6; i++) {

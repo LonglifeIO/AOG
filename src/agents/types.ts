@@ -142,11 +142,11 @@ export interface AgentResult {
   limit?: ProviderLimitHit;
   // Set on suspended / disabled refusals.
   seat?: SeatRefusal;
-  // Set by AgentManager.spawn when codex ran a lower-usage model near the plan's limits.
+  // Set by AgentManager.spawn when codex or gemini ran a lower-usage model near the plan's limits.
   stepDown?: StepDownInfo;
 }
 
-/** A codex call moved to a lower-usage model because a plan window was near its limit. */
+/** A codex or gemini call moved to a lower-usage model because a plan window was near its limit. */
 export interface StepDownInfo {
   tier: "five_hour" | "weekly";
   requested_model: string | null; // null: the CLI's default
@@ -385,6 +385,8 @@ export interface AogConfig {
       // Binary behind the "gemini" seat. "agy" (Antigravity CLI) is the default;
       // "gemini" is the legacy Gemini CLI path.
       cli?: "agy" | "gemini";
+      // Model step-down near the plan's limits, read from `agy usage` (src/utils/stepdown.ts). false turns it off.
+      step_down?: boolean | { enabled?: boolean; threshold_percent?: number; five_hour_model?: string; weekly_model?: string };
     };
   };
   // "subscription" strips provider API keys from every child process so each

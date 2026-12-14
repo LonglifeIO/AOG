@@ -9,7 +9,7 @@ import type { StepTier } from "./stepdown.js";
  * Per-agent call budget and spacing.
  *
  * - max_calls_per_day: optional daily cap per agent. AOG sets none by
- *   default (since 3.1; codex steps down to cheaper models near its plan
+ *   default (since 2026-12-14; codex steps down to cheaper models near its plan
  *   limits instead, see utils/stepdown.ts). A project may still set one as a
  *   runaway guard. A call over a cap is not made; the caller gets an
  *   "over_budget" result.
@@ -51,7 +51,7 @@ export interface ResolvedBudget {
 }
 
 /**
- * Presets set no caps (since 3.1; they used to mean codex 4/10/25 and
+ * Presets set no caps (since 2026-12-14; they used to mean codex 4/10/25 and
  * gemini 2/5/12 a day). The names are still accepted so older config files
  * keep working.
  */
@@ -75,7 +75,7 @@ export function resolveBudget(cfg: BudgetConfig = {}, origin: string | null = nu
   const preset: BudgetPreset = presetSet ? cfg.preset! : "balanced";
   const caps: Record<AgentId, number | null> = { claude: null, codex: null, gemini: null };
   const intervals = { ...DEFAULT_INTERVALS };
-  const noCap = presetSet ? `AOG default: no cap (preset ${preset} sets none since AOG 3.1)` : "AOG default: no cap";
+  const noCap = presetSet ? `AOG default: no cap (preset ${preset} sets none since 2026-12-14)` : "AOG default: no cap";
   const capSources = { claude: noCap, codex: noCap, gemini: noCap } as Record<AgentId, string>;
   for (const a of AGENTS) {
     const cap = cfg.max_calls_per_day?.[a];
