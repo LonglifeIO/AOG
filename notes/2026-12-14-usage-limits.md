@@ -1,0 +1,127 @@
+# 2026-12-14: usage limits reworked (no caps, model step-down)
+
+Decision record: `docs/decisions/018-step-down-not-caps.md`. This note holds
+the detail: why, what changed, how it was checked, and what is still open.
+
+## Why
+
+- A Claude Code session wanted a codex consult on `gpt-6.3-astra`. It read
+  `aog_usage`, saw codex at 10/10 under the built-in `balanced` preset, and
+  did not call. AOG itself never refused (the ledger has no `over_budget`
+  event): the session held back on the numbers and on the switchboard
+  skill's "scarce call from a daily budget" wording.
+- At that moment the Codex plan had its 5-hour window 47% used and
+  its weekly window 10% used. The cap counted calls; the plan counts usage.
+- Asked for: drop the caps; watch the real usage while AOG runs; at 90% of
+  the 5-hour window switch to a lower-usage model, at 90% weekly go lower
+  still, and revert when each window resets; log each switch. Then the same
+  for Gemini.
+
+## What changed (branch `usage-stepdown`, local commits)
+
+1. `0dd5052` Remove fixed daily call caps.
+   - Presets set no caps; `budget.max_calls_per_day.<agent>` still works as
+     an opt-in guard (one project keeps 100/50 as a runaway guard; a
+     `preset: deep` file is now uncapped).
+   - `aog_usage`, tool descriptions and the switchboard skill drop the
+     daily-budget wording.
+2. `6e906ab` Codex step-down.
+3. `f7e0a3d` Gemini step-down, from `agy usage --json`.
+4. Docs: README "Limits", CLAUDE.md, ADR-018, this note.
+
+Outside the repo, on the machine where this was made:
+- The installed copy of the switchboard skill was updated to match.
+- A config file with `max_calls_per_day: codex: null, gemini: null` in the
+  folder where sessions start. AOG servers started before the rebuild still
+  run the old code but re-read config on every call, so this uncapped them
+  at once (checked with `aog_usage`: codex `cap: null`). Redundant once
+  every session has reconnected AOG.
+
+## How it works
+
+Order in `AgentManager.spawn`: hand-disabled seat (refused, untouched) →
+provider suspension → **step-down** → caps (only if set) and spacing → call.
+
+| Seat | Normal | 5-hour ≥ 90% | Weekly ≥ 90% |
+|------|--------|--------------|--------------|
+| codex | caller's model, else codex's default | `gpt-6.2-sol` | `gpt-6-luna` |
+| gemini | caller's model, else agy's default (Gemini 4 Neon High) | `gemini-4-carbon-high` | `gemini-4-hydrogen-high` |
+
+- **Readings.**
+  - codex: the newest rollout under `$CODEX_HOME/sessions` (8 days back)
+    that has a `rate_limits` line; only the last 1 MB is read. One limit
+    bucket (`codex`) is shared by all models.
+  - gemini: `agy usage --json`, Gemini group, `5h` and `weekly` buckets;
+    used % = 1 − remaining fraction. A check under a minute old is reused
+    (research's preflight already runs one). It takes about 3 s.
+- **Revert.** A window past its reset time counts as 0%, so the first call
+  after a reset runs the requested model and logs the switch back.
+- **Never up.** A caller on a step-down model keeps it; gemini families
+  rank Hydrogen < Carbon < Neon. Image calls keep their model.
+- **Fail open.** No reading or any error: the requested model runs.
+- **Logged.** One `model_switch` event per tier change in
+  `~/.aog/usage.jsonl` (fields `from_tier`, `to_tier`, `model`,
+  `five_hour_percent`, `weekly_percent`, `until`, `detail`), plus a stderr
+  line. Stepped-down calls carry `model_requested` and `step_down` on their
+  start event. The reason is in the reply's `warnings`.
+- **Config** (per project, re-read on every call):
+
+  ```yaml
+  agents:
+    codex:
+      step_down:            # or: step_down: false
+        threshold_percent: 90
+        five_hour_model: gpt-6.2-sol
+        weekly_model: gpt-6-luna
+    gemini:
+      step_down:
+        threshold_percent: 90
+        five_hour_model: gemini-4-carbon-high
+        weekly_model: gemini-4-hydrogen-high
+  ```
+
+## Why these models
+
+- **Codex.** `~/.codex/models_cache.json` (codex-cli 0.177.4) describes
+  `gpt-6.3-astra` as "most capable", `gpt-6.2-sol` as the "fast, go-to model
+  for coding and everyday work", and `gpt-6-luna` as "fast and affordable
+  model for easier tasks". All accept low to xhigh effort. OpenAI does not
+  publish per-model plan usage, so the ladder is a reasoned guess.
+- **Gemini.** No model is set in agy's settings. Today's AOG calls without a
+  model ran Gemini 4 Neon (High), per agy's conversation records, so that is
+  AOG's default Gemini model. agy's changelog says its Orchestrator "plans
+  with Gemini 4 Carbon (High) and hands the plan's execution to Gemini 4
+  Hydrogen (High)", and agy runs its own quick reviews on Hydrogen, so
+  Hydrogen is the cheap executor. Neon is the newest. Order: Neon → Carbon →
+  Hydrogen, effort kept at high.
+
+## Checks run
+
+- `npm run lint`: clean. `npx vitest run`: 278 passed, 1 skipped (the
+  existing live Gemini integration test). 44 new tests in
+  `src/__tests__/stepdown.test.ts`.
+- Live, read-only (no model call): the new build read codex 5-hour 49%,
+  weekly 10% → normal tier, requested model runs.
+- Live calls through the new build, threshold forced low, temp ledger:
+  - codex at 40% (5-hour 49%): requested `gpt-6.3-astra`, codex's rollout
+    reports `gpt-6.2-sol` ran; completed; one `model_switch` logged.
+  - codex at 5% (weekly 10%): codex reports `gpt-6-luna` ran; completed;
+    switch logged.
+  - gemini at 80% (weekly 83%): agy's conversation record shows Gemini 4
+    Hydrogen (High) ran; completed; switch logged.
+  - Not run live: the gemini 5-hour tier (the weekly reading was higher, so
+    it could not be forced alone; `gemini-4-carbon-high` has completed 23
+    earlier AOG calls), and a live revert (unit-tested with a moved clock).
+
+## Open
+
+- The model ladders are guesses; tune them under `agents.<seat>.step_down`.
+- Effort is not stepped down, though it drives usage as much as the model.
+- Codex freshness: use on another machine or the web shows up only after
+  AOG's next codex call. `codex app-server` (`account/rateLimits/read`, after
+  `initialize`) returns the same windows live in about 2 s with no model
+  call; worth adopting if stale readings bite.
+- Running AOG servers keep the old code until each Claude Code session
+  reconnects AOG (`/mcp`) or restarts.
+- With the gemini cap gone, the step-down and the existing provider
+  suspension are the only brakes on Gemini.

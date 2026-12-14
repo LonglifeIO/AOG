@@ -7,8 +7,8 @@
 > npm still has `aog-mcp-server@2.0.1`, the old council-by-default version; the switchboard below (3.0.0 in this repo) is not published yet.
 
 **AOG** (Anthropic, OpenAI, Google) is an MCP server for Claude Code. Claude
-does the work itself; AOG gives it three hand-offs to other models and a
-daily budget:
+does the work itself; AOG gives it three hand-offs to other models and keeps
+an eye on each plan's usage limits:
 
 | Hand-off | Model | What you get |
 |----------|-------|--------------|
@@ -16,8 +16,10 @@ daily budget:
 | `aog_research` | Gemini, via the Antigravity CLI (`agy`) | One web-grounded research run, saved to `research/{slug}.md` with sources, plus a 5-line summary |
 | `aog_image` | Codex's built-in image tool | One image, saved where you ask |
 
-Each hand-off is **one** model call. Codex and Gemini calls are capped per day
-and spaced apart. The multi-agent **council** (every CLI works the task in
+Each hand-off is **one** model call. There is no daily call cap: near a
+plan's 5-hour or weekly limit, AOG runs a lower-usage Codex or Gemini model
+instead and goes back once the window resets (see [Limits](#limits)). Calls
+to one agent are spaced apart. The multi-agent **council** (every CLI works the task in
 parallel, cross-reviews, a chairman merges) is still here, but only when a
 call asks for it with `mode: "council"`.
 
@@ -77,7 +79,7 @@ Claude when a hand-off is worth a call:
 
 > "Make a 1024×1024 app icon of a paper plane, save it to assets/icon.png."
 
-> "How much AOG budget is left today?"
+> "How close are Codex and Gemini to their usage limits?"
 
 ## Tools
 
@@ -86,7 +88,7 @@ Claude when a hand-off is worth a call:
 | **`aog_consult`** | Read-only second opinion | codex, one call, `--sandbox read-only` |
 | **`aog_research`** | Web research → `research/{slug}.md` | gemini via agy, solo, read-only; AOG writes the file |
 | **`aog_image`** | One image → `out_path` | codex built-in image tool |
-| **`aog_usage`** | Today's calls vs. caps | no model call |
+| **`aog_usage`** | Today's calls, each plan's limit windows, the model step-down in force | no model call |
 | `aog_build` | Implement / fix / refactor | solo: one call to claude. `mode: "council"` for the council |
 | `aog_synthesize` | Research → implementation plan | solo: claude. `then_build: true` chains into `aog_build` |
 | `aog_pipeline` | Multi-stage YAML workflow | per template |
@@ -150,7 +152,8 @@ after you create or edit it, so no restart is needed.
 | `aog_research` timeout | 30 min | `timeout` | `defaults.timeouts.research` |
 | `aog_image` timeout | 10 min | `timeout` | `defaults.timeouts.image` |
 | Retries | none: one attempt per call | — | — |
-| Daily caps | preset `balanced`: codex 10, gemini 5 | — | `budget.preset`, `budget.max_calls_per_day.<agent>` |
+| Daily caps | none | — | `budget.max_calls_per_day.<agent>` (optional runaway guard) |
+| Model step-down | 90% of the 5-hour window: codex `gpt-6.2-sol`, gemini `gemini-4-carbon-high`; 90% of the weekly window: codex `gpt-6-luna`, gemini `gemini-4-hydrogen-high` | — | `agents.codex.step_down`, `agents.gemini.step_down` |
 | Spacing between calls | codex 10 s, gemini 30 s | — | `budget.min_interval_seconds.<agent>` |
 | Inline limit for `context_file` | 120,000 bytes (macOS/Linux), 24,000 characters (Windows) | — | — (set by the OS limit on one argument) |
 
@@ -180,35 +183,76 @@ They appear in the `aog_consult` reply (`model`, `effort`; `aog_research` gives
 `fullResult.ran`), and in each finish event of the usage ledger (`model`,
 `model_reported`, `effort`, `effort_reported`).
 
-## Budgets
+## Limits
 
-Set in `aog.config.yaml`. Every agent call goes through the budget, council
+Set in `aog.config.yaml`. Every agent call goes through these checks, council
 included.
 
-| Preset | claude | codex | gemini |
-|--------|--------|-------|--------|
-| `lean` | uncapped | 4/day | 2/day |
-| `balanced` (default) | uncapped | 10/day | 5/day |
-| `deep` | uncapped | 25/day | 12/day |
+### Model step-down (no daily caps)
+
+Before each codex or gemini call, AOG reads that plan's own 5-hour and weekly
+usage windows. Near a limit it runs a lower-usage model instead of the one
+asked for:
+
+| Seat | Normal | 5-hour window ≥ 90% | Weekly window ≥ 90% |
+|------|--------|---------------------|---------------------|
+| codex | the requested model, or codex's default | `gpt-6.2-sol` | `gpt-6-luna` |
+| gemini | the requested model, or agy's default (Gemini 4 Neon High) | `gemini-4-carbon-high` | `gemini-4-hydrogen-high` |
+
+- **Weekly wins** when both windows are over the threshold.
+- **Reverting:** once a window's reset time has passed, it counts as 0%, so
+  the next call runs the requested model again. Nothing has to be cleared.
+- **Never moved up:** a caller who asked for a step-down model already keeps
+  it. For gemini, a model at or below the tier's family (Hydrogen < Carbon <
+  Neon) is kept too.
+- **Images** keep their model: the image tool's cost doesn't depend on it.
+- **Where the windows come from:**
+  - codex: the `rate_limits` fields codex writes into its rollout files, from
+    the newest one on this machine that has them (only the end of the file
+    is read). They are as fresh as the last codex turn on this machine; use
+    on another machine shows up after AOG's next call.
+  - gemini: `agy usage --json` (no model call). A check from the last minute
+    is reused, so `aog_research`'s own preflight doesn't run twice.
+  - No reading at all: the requested model runs.
+- **What you see:** the reply's `warnings` says which model ran instead of
+  which, why, and until when. `aog_usage` shows each seat's tier, windows and
+  last switch.
+- **Log:** each tier change writes one `model_switch` event to the usage
+  ledger, machine-wide. Calls run on a stepped-down model carry
+  `model_requested` and `step_down` on their start event.
+- **Config:** per seat, under `agents.<codex|gemini>.step_down`:
+  `threshold_percent` (default 90), `five_hour_model`, `weekly_model`, or
+  `step_down: false` to turn it off. Which models use least of each plan is
+  not published; the defaults are a reasoned guess.
+
+### Optional daily caps
+
+AOG sets no daily caps. Presets (`lean`, `balanced`, `deep`) are still
+accepted so older files parse, but set no caps. A project can set
+`budget.max_calls_per_day.<agent>` as a runaway guard:
+
+- **Over a cap:** the call is **not made**. You get
+  `status: "over_budget"`. The `error` text and an `over_budget` object say
+  which cap was hit, where it came from (`budget.max_calls_per_day.<agent>`
+  in which file), that the pool is shared by every project on this machine
+  and how much of it this project used, and when it resets (local midnight,
+  with the minutes left).
+- **Caps in force:** `aog_usage` lists each agent's cap (or "uncapped") and
+  where it came from, and which config file is in force and when AOG read it.
+  If the file can't be parsed, AOG keeps the last good config and `aog_usage`
+  shows the error.
+
+### Spacing and the ledger
 
 - **Spacing:** calls to one agent never overlap. Each starts at least
   `min_interval_seconds` after the previous one ended: gemini 30 s, codex
   10 s by default.
-- **Over the cap:** the call is **not made**. You get
-  `status: "over_budget"`. The `error` text and an `over_budget` object say
-  which cap was hit, where the cap came from (a preset or
-  `budget.max_calls_per_day.<agent>` in which file), that the pool is shared
-  by every project on this machine and how much of it this project used, and
-  when it resets (local midnight, with the minutes left).
-- **Caps in force:** `aog_usage` lists each agent's cap and where it came from,
-  and which config file is in force and when AOG read it. If the file can't
-  be parsed, AOG keeps the last good config and `aog_usage` shows the error.
 - **Log:** one ledger for the whole machine, `~/.aog/usage.jsonl` (or
   `$AOG_HOME/usage.jsonl`), shared by every project.
   - Each call logs a start and a finish event: timestamp, project, agent,
     tool, model, duration, status and tokens. Refusals log one event.
-  - Caps are counted machine-wide from this file, so they survive restarts
-    and match per-account provider quotas.
+  - Caps, when set, are counted machine-wide from this file, so they survive
+    restarts.
 - **Real Gemini quota:** `aog_usage` also shows what `agy usage --json`
   reports. `aog_research` runs the same check first (no model call), so a
   signed-out agy or an empty quota is caught before any call. If that output
@@ -259,16 +303,16 @@ signed out, AOG suspends the seat for every AOG server on the machine:
   only automatic suspensions, never your disables. To clear a suspension by
   hand, delete the file. If it can't be read, AOG treats every seat as open,
   reports it in `aog_usage`, and moves the bad file aside on its next write.
-- **Caps:** a call that failed on a provider limit still counts against the
-  daily cap, like any call that ran. Its ledger finish event has
+- **Caps:** a call that failed on a provider limit still counts against a
+  daily cap (if a config sets one), like any call that ran. Its ledger finish event has
   `error_kind: provider_quota` (or `provider_auth`); refusals log one
   `suspended` or `disabled` event and don't count.
 
 `aog_usage` shows each seat: `ok`, `disabled` (scope and file) or `suspended`
 (reason, since, reset time and source, recovery step, last check). It also
 shows codex's own 5-hour and weekly windows from the newest codex rollout on
-this machine, with that rollout's age. Those figures are for reading only;
-AOG doesn't block on them.
+this machine, with that rollout's age. AOG never blocks a call on them; the
+step-down uses them to pick the model.
 
 ## Configuration
 
@@ -280,10 +324,8 @@ call and re-reads it when it appears or changes.
 billing: subscription   # strip provider API keys from child processes (default) | inherit
 
 budget:
-  preset: balanced      # lean | balanced | deep
-  max_calls_per_day:    # per-agent overrides; null = uncapped
-    codex: 10
-    gemini: 5
+  max_calls_per_day:    # optional runaway guard; none by default
+    codex: 100
   min_interval_seconds:
     gemini: 30
     codex: 10
@@ -298,8 +340,16 @@ agents:
     disable_mcp_servers: true   # turn off your Codex MCP servers for AOG calls
     effort: high        # low | medium | high (default); xhigh only per call
     image_effort: medium  # aog_image (default medium)
+    step_down:          # lower-usage model near the plan's limits; false turns it off
+      threshold_percent: 90
+      five_hour_model: gpt-6.2-sol
+      weekly_model: gpt-6-luna
   gemini:
     cli: agy            # agy (default) | gemini (legacy Gemini CLI)
+    step_down:
+      threshold_percent: 90
+      five_hour_model: gemini-4-carbon-high
+      weekly_model: gemini-4-hydrogen-high
 
 defaults:
   mode: solo            # solo (default) | council
@@ -416,13 +466,23 @@ heavily.
 | A provider limit failed each call until someone noticed | The seat is suspended machine-wide until the provider's reset (or a cooldown), then one probe call reopens it |
 | No way to turn a seat off | `agents.<id>.enabled: false` in the project config or `~/.aog/config.yaml`; AOG never turns it back on |
 
+### Changed limits (2026-12-14)
+
+| Before | Now |
+|--------|-----|
+| Daily caps by preset: codex 10, gemini 5 (`balanced`) | No daily caps; presets set none. `budget.max_calls_per_day` still works as an opt-in guard |
+| Over the cap, calls were refused until local midnight | Near a plan's 5-hour or weekly limit, a lower-usage model runs instead; back to the requested model after the reset |
+| `aog_usage` showed codex's windows for reading only | It shows each seat's windows, the model in force and the last switch |
+
 ## Troubleshooting
 
-- **`over_budget`:** you hit today's cap; the error says which cap, where it
-  was set and when it resets. Run `aog_usage`, wait for local midnight, or
-  raise `budget.max_calls_per_day.<agent>`. The new cap applies from the next
-  call, with no restart.
-- **Caps or effort not what you set:** run `aog_usage`. It shows the config file
+- **`over_budget`:** only when a config sets `budget.max_calls_per_day`; the
+  error says which cap, where it was set and when it resets. Raise or remove
+  the cap; the change applies from the next call, with no restart.
+- **A call ran a smaller model than asked for:** that's the step-down; the
+  reply's `warnings` says why and until when. Run `aog_usage` to see each
+  plan's windows. To change it, set `agents.<codex|gemini>.step_down`.
+- **Caps, effort or step-down not what you set:** run `aog_usage`. It shows the config file
   in force, when AOG read it, any parse error (AOG then keeps the last good
   config) and where each cap came from.
 - **A context file was cut or passed by path:** see the consult reply's

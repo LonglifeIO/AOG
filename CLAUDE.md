@@ -4,7 +4,8 @@
 
 `main`, package version 3.0.0 (npm still has 2.0.1). AOG is a
 switchboard: the MCP client (Claude Code) does the work itself, and AOG
-gives it three budgeted hand-offs:
+gives it three hand-offs (no daily caps; a model step-down near each plan's
+limits, see ADR-018):
 - `aog_consult`: one read-only second opinion from codex;
 - `aog_research`: one web-grounded run from gemini via `agy`;
 - `aog_image`: one image from codex's built-in tool.
@@ -18,7 +19,7 @@ Solo is the default mode. Council runs only when a call passes
 MCP Client (Claude Code)
   └── AOG MCP Server (TypeScript, stdio)
        ├── Tools: consult / research / image / usage (+ build, synthesize, pipeline, status, cancel)
-       ├── Agent Manager: spawners + UsageLedger (daily caps, spacing, ~/.aog/usage.jsonl machine-wide)
+       ├── Agent Manager: spawners + model step-down + UsageLedger (optional caps, spacing, ~/.aog/usage.jsonl machine-wide)
        │     claude.ts · codex.ts · agy.ts (gemini seat) · gemini.ts (legacy)
        ├── utils/cli.ts: cross-platform launch, --version detection, billing env
        ├── Council (opt-in): fan-out → cross-review → chairman synthesis
@@ -29,9 +30,25 @@ MCP Client (Claude Code)
 
 ## Key Design Decisions
 
-- **One model call per hand-off.** Budgets are enforced in
-  `AgentManager.spawn`, the single chokepoint for every agent call, council
-  included.
+- **One model call per hand-off.** Seats, step-down, caps and spacing are
+  enforced in `AgentManager.spawn`, the single chokepoint for every agent
+  call, council included.
+- **No daily caps; step-down instead (ADR-018).** Presets set no caps (still
+  parsed); `budget.max_calls_per_day.<agent>` is an opt-in guard. After the
+  seat checks, `spawn` reads the seat's plan windows and, at
+  `threshold_percent` (90) of the 5-hour window, runs `five_hour_model`; of
+  the weekly window, `weekly_model` (weekly wins). Defaults: codex
+  `gpt-6.2-sol` / `gpt-6-luna`; gemini `gemini-4-carbon-high` /
+  `gemini-4-hydrogen-high` (agy's default is Neon High).
+  - Windows: codex from the newest rollout with `rate_limits` (8 days back,
+    tail read; `latestCodexRateLimits`); gemini from `agy usage --json`
+    (`agyQuotaLimits`; a check under a minute old is reused).
+  - A window past its `resets_at` counts as 0%, which is how calls revert.
+    No reading: the requested model runs. Images keep their model. A call is
+    never moved up (`tierModel`; gemini families ranked).
+  - The caller's model stays in `requested`; the reason goes in `warnings`
+    and `stepDown`. Each tier change logs one `model_switch` ledger event
+    (compared against the last one for that agent, so machine-wide).
 - **CLI binary spawning only.** No SDK auth, no API-key paths, and never
   read, copy or store a CLI's credentials.
 - **`billing: subscription` (default)** strips provider API keys from child
@@ -98,7 +115,9 @@ MCP Client (Claude Code)
   the project's `.aog/` (sessions). The usage ledger is machine-wide:
   `~/.aog/usage.jsonl`, or `$AOG_HOME`. Tests must set `AOG_HOME` to a
   temp dir before constructing an `AgentManager` (or pass `{ home, clock }`
-  and stub `geminiQuota`, so no live `agy usage` runs).
+  and stub `geminiQuota`, so no live `agy usage` runs). `vitest.config.ts`
+  points `CODEX_HOME` at an empty folder so no test reads the real
+  `~/.codex`; pass `codexLimits` to `AgentManager` to inject windows.
 
 ## Project Structure
 
@@ -111,15 +130,17 @@ MCP Client (Claude Code)
     (summary and URL helpers);
   - `build.ts`, `synthesize.ts`, `pipeline.ts`, `status.ts`, `cancel.ts`,
     and `delegate.ts` (solo helper).
-- `src/utils/budget.ts`: presets, `UsageLedger`, cap sources, over-budget
-  results (cap, source, pool, reset time).
+- `src/utils/budget.ts`: `UsageLedger`, optional caps and their sources,
+  over-budget results, `model_switch` events.
+- `src/utils/stepdown.ts`: step-down config, tiers from plan windows,
+  `tierModel`, gemini family rank.
 - `src/utils/seats.ts` (`SeatStore`, `seats.json`) and `src/utils/limits.ts`
   (provider-limit text classifier).
 - `src/utils/cli.ts`: `resolveCli`, `detectCli`, `runCli`, `runShell`,
   `childEnv`, billing mode.
 - `src/utils/config.ts`: `aog.config.yaml` loader (`loadConfigDetailed`
   reports the file and parse errors), `DEFAULT_TIMEOUTS`. Defaults: solo,
-  balanced, subscription, agy, codex effort high / image medium. Claude's
+  subscription, agy, codex effort high / image medium, no caps. Claude's
   config `model: sonnet` is kept but not wired into spawns.
 - `src/council/`, `src/pipeline/`, `src/worktree/`, `src/router/`,
   `src/interaction/`, `src/conflict/`, `src/dispatch/`: as in v2.0.
@@ -143,7 +164,7 @@ npm run test:run   # vitest; fixtures only, no live CLI calls
 | `aog_consult` | Read-only second opinion (codex default, effort high). `model` / `effort` per call. Answer + 3-line summary + model/effort that ran. |
 | `aog_research` | Solo: agy web research; AOG writes `research/{slug}.md`. Path + 5-line summary. `mode: "council"` for council. |
 | `aog_image` | Codex built-in image tool → `out_path`. |
-| `aog_usage` | Today's calls per agent vs. caps in force, each cap's source, config file in force, seat states, codex limit windows (newest rollout). No model call. |
+| `aog_usage` | Today's calls per agent (caps only if a config sets one), config file in force, seat states, codex limit windows, each seat's step-down tier and last switch. No model call. |
 | `aog_build` | Solo: one claude call. `mode: "council"` for the council. |
 | `aog_synthesize` | Research → plan (claude). `then_build: true` chains into `aog_build`. |
 | `aog_pipeline` | Named multi-stage YAML pipeline. |
