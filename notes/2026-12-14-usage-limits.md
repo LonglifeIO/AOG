@@ -141,6 +141,9 @@ provider suspension → caps (only if set) and the spacing wait →
     those lines were rewritten out of the unpushed commits before release.
   - No `.aog/` state, `usage.jsonl`, `seats.json`, `aog.config.yaml` or
     `research/` output is tracked (`.gitignore` covers them).
+  - Already-public history (every remote branch and tag, added and deleted
+    lines): no secret patterns, home paths, IP addresses or other project
+    names in the code or docs.
   - `npm pack --dry-run`: 68 files, 94 KB packed: `dist/` (no tests),
     skills, templates, README, LICENSE, `package.json`. `CHANGELOG.md` is
     not in the package (the `files` list leaves it out); the README links
@@ -155,6 +158,8 @@ provider suspension → caps (only if set) and the spacing wait →
   model. A ladder list in config would fix it if it matters.
 - A reading with no reset time never counts as reset; codex and agy have
   always given one so far.
+- Turning the step-down off leaves the last `model_switch` in `aog_usage`
+  ("last model switch …") until a new one is logged; no call is affected.
 - Codex freshness: use on another machine or the web shows up only after
   AOG's next codex call. `codex app-server` (`account/rateLimits/read`, after
   `initialize`) returns the same windows live in about 2 s with no model
