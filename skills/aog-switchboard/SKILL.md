@@ -17,11 +17,21 @@ Read, plan, edit, test and answer in this session. Do not call `aog_build`,
 copy of you. Never pass `mode: "council"` unless the user asks for a council
 by name.
 
+## Who weighs in
+
+- **Small decisions** (reversible, local, quick to check): you decide, with
+  your advisor if this session has one (for example Opus 5.5 with Fable 5.2
+  as advisor). No hand-off.
+- **Big or longer plans, decisions and reviews** (several steps or sessions,
+  hard to undo, sets direction, or a review before a merge or release): use
+  all three. You, your advisor, and Codex through one `aog_consult`, which
+  runs Codex's default model (GPT-6.3 Astra at the time of writing).
+
 ## When to hand off
 
 | Tool | Use it only when | Never |
 |------|------------------|-------|
-| `aog_consult` | The change is high-stakes or hard to undo (data migrations, deletes, auth, security, money, public API breaks, force-push-style git), **or** the user asks for a second opinion. | For routine edits, style questions, or to double-check yourself out of habit. |
+| `aog_consult` | A big or longer plan, decision or review (see above); the change is high-stakes or hard to undo (data migrations, deletes, auth, security, money, public API breaks, force-push-style git); **or** the user asks for a second opinion. | For small decisions, routine edits, style questions, or to double-check yourself out of habit. |
 | `aog_research` | The answer depends on current information you cannot get reliably: recent releases, prices, changed APIs, news. | For anything in the repo or your own knowledge. |
 | `aog_image` | The user asks for an image. | To illustrate your own answer unprompted. |
 | `aog_usage` | Before a hand-off when you suspect the budget is low, or when the user asks. | — (it makes no model call). |
