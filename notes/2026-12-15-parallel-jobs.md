@@ -1,6 +1,9 @@
 # Parallel jobs: images and research beside consults (design, 2026-12-15)
 
-Status: design for review (three seats) before any code.
+Status: built (see "Review ... and what changed" at the end, which
+supersedes the proposal where they differ: `max_concurrent` defaults to 1,
+lost jobs are found by heartbeat and server id, not pid, and the live check
+started the background image before the consult).
 
 ## Goal
 
@@ -46,8 +49,9 @@ every seat should be able to take its share of the work at once.
   if the job is still running, wait until it ends or the time is up.
   The summary view includes the job's result.
 - **Lost jobs:** the job lives in that session's AOG server. If the server
-  exits first, the record still says `running`; it stores the server pid,
-  and `aog_status` reports `lost` when that pid is gone.
+  exits first, the record still says `running`, and `aog_status` reports
+  `lost` (superseded: by heartbeat and server id, not pid; see the review
+  section).
 - Foreground stays the default; nothing changes for existing callers.
 - Two background images to the same `out_path`: refuse the second at start.
 - **A detached job never rejects.** The whole job, including the session
@@ -58,7 +62,8 @@ every seat should be able to take its share of the work at once.
 
 ### B. More than one job per seat at a time
 
-- New `budget.max_concurrent.<agent>`. Proposed defaults: codex **2**,
+- New `budget.max_concurrent.<agent>`. Proposed defaults (superseded:
+  every seat defaults to 1; see the review section): codex **2**,
   gemini **2**, claude **1** (the goal doesn't need two claude calls; the
   owner decides whether 2 is the default or opt-in, since it spends the
   plan faster). `max_concurrent: 1` restores today's behaviour exactly.
@@ -170,7 +175,10 @@ fix admission before building. Decisions:
   The job's result is included only when `task_id` is given.
 - Background jobs get no progress reporter (the request has ended).
 
-Not done (noted for later): `aog_cancel` stopping a background job; a
+Not done (noted for later): stopping a background job's CLI process when
+its server exits (untested what happens if a session ends mid-job: the
+server may stay up until the job ends, or exit and leave the CLI running);
+`aog_cancel` stopping a background job (it says so instead); a
 caller-chosen task id (to collect in the same batch); a cross-process lock
 for admission; a live two-`agy` probe; the rule "allow a second call only
 while the seat is far from its step-down threshold".

@@ -3,6 +3,7 @@ import type { WorktreeManager } from "../worktree/manager.js";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PipelineState } from "../agents/types.js";
+import { readJob } from "./background.js";
 
 interface CancelArgs {
   task_id: string;
@@ -13,7 +14,21 @@ export async function handleCancel(
   args: CancelArgs,
   agentManager: AgentManager,
   worktreeManager: WorktreeManager
-): Promise<{ taskId: string; status: "cancelled"; cleaned_up: { processes_killed: number; worktrees_removed: number } }> {
+): Promise<
+  | { taskId: string; status: "cancelled"; cleaned_up: { processes_killed: number; worktrees_removed: number } }
+  | { taskId: string; status: "not_cancelled"; error: string }
+> {
+  // Background jobs can't be stopped yet: say so rather than report a cancel that didn't happen.
+  const job = await readJob(args.task_id).catch(() => null);
+  if (job) {
+    return {
+      taskId: args.task_id,
+      status: "not_cancelled",
+      error:
+        `aog_cancel can't stop a background job yet; ${args.task_id} is ${job.status}. ` +
+        `Collect it with aog_status { task_id: "${args.task_id}", wait_seconds }.`,
+    };
+  }
   let processesKilled = 0;
   let worktreesRemoved = 0;
 

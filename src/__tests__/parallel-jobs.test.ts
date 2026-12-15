@@ -36,6 +36,7 @@ import {
   type JobRecord,
 } from "../tools/background.js";
 import { handleStatus } from "../tools/status.js";
+import { handleCancel } from "../tools/cancel.js";
 
 const T0 = Date.parse("2026-12-15T12:00:00");
 
@@ -340,6 +341,17 @@ describe("background jobs", () => {
     await settleAllJobs();
     await new Promise((r) => setTimeout(r, 30));
     expect(store.records.get(id)).toMatchObject({ status: "completed" });
+  });
+
+  it("aog_cancel says it can't stop a background job, and leaves it running", async () => {
+    const done = deferred<Record<string, unknown>>();
+    const s = await startJob("aog_image", null, () => done.promise);
+    const killAll = vi.fn();
+    const r = await handleCancel({ task_id: s.task_id as string }, { killAll } as never, { remove: vi.fn() } as never);
+    expect(r).toMatchObject({ status: "not_cancelled" });
+    expect(killAll).not.toHaveBeenCalled();
+    expect(store.records.get(s.task_id as string)).toMatchObject({ status: "running" });
+    done.resolve({ status: "completed" });
   });
 
   it("reads as lost when its server is gone: another server's stale heartbeat, or not running in this server", () => {
