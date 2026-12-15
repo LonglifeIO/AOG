@@ -256,16 +256,24 @@ export function agyQuotaLimits(q: AgyQuota | null): CodexRateLimits | null {
   return { primary, secondary, plan_type: null, reached: null };
 }
 
+/**
+ * One line for aog_usage. This is the Antigravity account quota that agy
+ * itself enforces (its "Gemini Models" group), not the Gemini app's limits,
+ * which have their own windows and resets: say so, and give used and left.
+ */
 export function formatAgyQuota(q: AgyQuota): string {
   if (!q.ok) return q.error;
   return (
-    "gemini quota (agy): " +
+    "gemini seat quota (Antigravity, from `agy usage`; not the Gemini app's limits): " +
     q.gemini
       .map((b) => {
-        const pct = Number.isFinite(b.remaining_fraction) ? `${(b.remaining_fraction * 100).toFixed(1)}% left` : "unknown";
+        const left = Math.min(1, Math.max(0, b.remaining_fraction)) * 100;
+        const pct = Number.isFinite(b.remaining_fraction)
+          ? `${(100 - left).toFixed(1)}% used, ${left.toFixed(1)}% left`
+          : "unknown";
         return `${b.window || b.id} ${pct}${b.reset_time ? ` (resets ${b.reset_time})` : ""}`;
       })
-      .join(", ")
+      .join("; ")
   );
 }
 

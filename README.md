@@ -271,7 +271,9 @@ accepted so older files parse, but set no caps. A project can set
   - Caps, when set, are counted machine-wide from this file, so they survive
     restarts.
 - **Real Gemini quota:** `aog_usage` also shows what `agy usage --json`
-  reports. `aog_research` runs the same check first (no model call), so a
+  reports: the Antigravity account quota for agy's "Gemini Models" group,
+  which is what the gemini seat uses up. It is not the Gemini app's usage
+  meter, which has its own windows and reset times. `aog_research` runs the same check first (no model call), so a
   signed-out agy or an empty quota is caught before any call. If that output
   can't be read, AOG prints a one-time notice and makes the call anyway.
 

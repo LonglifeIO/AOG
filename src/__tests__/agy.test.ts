@@ -12,6 +12,7 @@ import {
   printTimeoutSeconds,
   parseAgyUsage,
   formatAgyQuota,
+  agyQuotaLimits,
 } from "../agents/agy.js";
 import type { SpawnOptions } from "../agents/types.js";
 
@@ -161,7 +162,25 @@ describe("agy usage --json (quota preflight)", () => {
     expect(q.gemini.map((b) => b.window)).toEqual(["weekly", "5h"]);
     expect(q.gemini.every((b) => b.remaining_fraction > 0.9)).toBe(true);
     expect(q.exhausted).toBeNull();
-    expect(formatAgyQuota(q)).toMatch(/^gemini quota \(agy\): weekly \d+\.\d% left \(resets .+\), 5h /);
+    expect(formatAgyQuota(q)).toMatch(/^gemini seat quota \(Antigravity, from `agy usage`; not the Gemini app's limits\): weekly \d+\.\d% used, \d+\.\d% left \(resets .+\); 5h /);
+  });
+
+  it("labels agy's remaining fraction as left, and its complement as used", () => {
+    const d = JSON.parse(fixture("agy-usage.json"));
+    const [weekly, fiveH] = d.command.data.groups[0].buckets;
+    weekly.remaining_fraction = 0.16420096158981323; // live agy reading, 2026-12-15
+    weekly.reset_time = "2026-12-15T23:07:39Z";
+    fiveH.remaining_fraction = 0.9818435311317444;
+    fiveH.reset_time = "2026-12-15T18:47:58Z";
+    const q = parseAgyUsage(JSON.stringify(d));
+    expect(formatAgyQuota(q)).toBe(
+      "gemini seat quota (Antigravity, from `agy usage`; not the Gemini app's limits): " +
+        "weekly 83.6% used, 16.4% left (resets 2026-12-15T23:07:39Z); 5h 1.8% used, 98.2% left (resets 2026-12-15T18:47:58Z)",
+    );
+    // the step-down reads the same buckets as used percent
+    const limits = agyQuotaLimits(q);
+    expect(limits?.secondary).toMatchObject({ used_percent: 83.6, window_minutes: 10080, resets_at: "2026-12-15T23:07:39Z" });
+    expect(limits?.primary).toMatchObject({ used_percent: 1.8, window_minutes: 300 });
   });
 
   it("flags an exhausted Gemini bucket", () => {
