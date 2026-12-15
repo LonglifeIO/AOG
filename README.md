@@ -5,6 +5,7 @@
 # AOG — a switchboard for Claude Code, Codex and Gemini
 
 > Version 3.1.0: no daily caps; a lower-usage model near each plan's limits. See [CHANGELOG.md](CHANGELOG.md).
+> AOG is not on npm for now; install it from source (below). npm publishing will come later.
 
 **AOG** (Anthropic, OpenAI, Google) is an MCP server for Claude Code. Claude
 does the work itself; AOG gives it three hand-offs to other models and keeps
@@ -12,7 +13,7 @@ an eye on each plan's usage limits:
 
 | Hand-off | Model | What you get |
 |----------|-------|--------------|
-| `aog_consult` | Codex (GPT) | One read-only second opinion, plus a 3-line summary |
+| `aog_consult` | Codex (GPT) by default; Claude or Gemini with `agent` | One read-only second opinion, plus a 3-line summary |
 | `aog_research` | Gemini, via the Antigravity CLI (`agy`) | One web-grounded research run, saved to `research/{slug}.md` with sources, plus a 5-line summary |
 | `aog_image` | Codex's built-in image tool (or Gemini via `agy`, with `agent: "gemini"`) | One image, saved where you ask |
 
@@ -33,7 +34,8 @@ Priorities: fewer model calls, less back-and-forth, short answers.
 - Signed in to the CLIs you want to use (each with its own subscription):
   - [Claude Code](https://claude.ai/code): the client; AOG's default solo agent
   - [Codex CLI](https://openai.com/codex) (ChatGPT plan): consult and image
-  - Antigravity CLI `agy` (Google AI plan): research
+  - Antigravity CLI `agy` (Google AI plan): research; consults and images
+    with `agent: "gemini"`
 
 AOG works with any subset. A hand-off whose CLI is missing fails fast with a
 one-line reason.
@@ -52,6 +54,9 @@ agy --version       # `agy usage` shows your quota
 ```
 
 ### 2. Install and register AOG
+
+AOG is not published on npm at the moment (that will come later), so build
+it from source and point Claude Code at the build:
 
 ```bash
 git clone https://github.com/LonglifeIO/AOG.git
