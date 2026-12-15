@@ -24,22 +24,26 @@ by name.
   as advisor). No hand-off.
 - **Big or longer plans, decisions and reviews** (several steps or sessions,
   hard to undo, sets direction, or a review before a merge or release): use
-  all three. You, your advisor, and Codex through one `aog_consult`, which
-  runs Codex's default model (GPT-6.3 Astra at the time of writing).
+  all three seats. Send the same self-contained packet to three
+  `aog_consult` calls in parallel, with `agent` set to `claude`, `codex` and
+  `gemini`, then weigh the three answers yourself. Codex runs its default
+  model (GPT-6.3 Astra at the time of writing).
 
 ## When to hand off
 
 | Tool | Use it only when | Never |
 |------|------------------|-------|
-| `aog_consult` | A big or longer plan, decision or review (see above); the change is high-stakes or hard to undo (data migrations, deletes, auth, security, money, public API breaks, force-push-style git); **or** the user asks for a second opinion. | For small decisions, routine edits, style questions, or to double-check yourself out of habit. |
+| `aog_consult` | A big or longer plan, decision or review (all three seats, see above); the change is high-stakes or hard to undo (data migrations, deletes, auth, security, money, public API breaks, force-push-style git); **or** the user asks for a second opinion. | For small decisions, routine edits, style questions, or to double-check yourself out of habit. |
 | `aog_research` | The answer depends on current information you cannot get reliably: recent releases, prices, changed APIs, news. | For anything in the repo or your own knowledge. |
 | `aog_image` | The user asks for an image. | To illustrate your own answer unprompted. |
 | `aog_usage` | Before a hand-off when you suspect the budget is low, or when the user asks. | — (it makes no model call). |
 
 ## Rules
 
-- **One hand-off per decision.** Never chain hand-offs (research → consult,
-  consult → consult again) without asking the user first.
+- **One round of hand-offs per decision.** For a big plan, decision or review
+  that round is the three parallel consults above; otherwise it is one
+  hand-off. Never chain hand-offs (research → consult, consult → consult
+  again) without asking the user first.
 - **No retries.** If a hand-off fails, times out or returns `over_budget`, tell
   the user the one-line reason and carry on yourself. Do not call it again.
   For `over_budget`, say which cap and when it resets (both are in the

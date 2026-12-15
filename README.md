@@ -63,8 +63,9 @@ Copy `skills/aog-switchboard/` into your Claude Code skills folder
 (`~/.claude/skills/` or your project's `.claude/skills/`). The skill tells
 Claude when a hand-off is worth a call:
 - small decisions stay in the session (with its advisor, if it has one);
-- **consult** for big or longer plans, decisions and reviews, for high-stakes
-  or irreversible changes, or when you ask;
+- **consult** for big or longer plans, decisions and reviews (Claude, Codex
+  and Gemini in parallel), for high-stakes or irreversible changes, or when
+  you ask;
 - **research** only when the answer needs current sources;
 - never chain hand-offs without asking.
 
