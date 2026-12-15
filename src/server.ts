@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { AgentManager } from "./agents/manager.js";
 import { WorktreeManager } from "./worktree/manager.js";
@@ -197,6 +198,20 @@ const ImageSchema = {
 
 const UsageSchema = {};
 
+/**
+ * MCP tool annotations. Claude Code runs tool calls marked `readOnlyHint` side
+ * by side and queues the others one at a time, so the three parallel
+ * `aog_consult` calls of a three-seat review only overlap when consult is
+ * marked read-only. Only tools that leave the user's files alone get the
+ * mark (AOG's own ledger and session files don't count): research and image
+ * write files, build and pipeline edit code.
+ */
+export const TOOL_ANNOTATIONS = {
+  aog_consult: { readOnlyHint: true },
+  aog_usage: { readOnlyHint: true },
+  aog_status: { readOnlyHint: true },
+} as const satisfies Record<string, ToolAnnotations>;
+
 const PipelineSchema = {
   template: z.string().describe("Pipeline template name (e.g., 'full-council', 'quick-fix', 'research-synthesis')"),
   task: z.string().optional(),
@@ -312,6 +327,7 @@ export async function createServer(): Promise<AogServer> {
     "model and says so in `warnings`. " +
     "status 'suspended' (provider limit; says when it resets) or 'disabled' (turned off by the user) means it was not called.",
     ConsultSchema,
+    TOOL_ANNOTATIONS.aog_consult,
     async (args, extra) => {
       await fresh();
       const progress = createProgressReporter("consult", extra);
@@ -340,6 +356,7 @@ export async function createServer(): Promise<AogServer> {
     "each seat's state (ok, disabled by hand, or suspended by a provider limit with its reset), codex's limit windows, and the " +
     "lower-usage codex and gemini models in force when a window is near its limit (no agent is called).",
     UsageSchema,
+    TOOL_ANNOTATIONS.aog_usage,
     async () => {
       await fresh();
       const result = await handleUsage(agentManager);
@@ -364,6 +381,7 @@ export async function createServer(): Promise<AogServer> {
     "aog_status",
     "Check the status of a running or completed AOG session.",
     StatusSchema,
+    TOOL_ANNOTATIONS.aog_status,
     async (args) => {
       await fresh();
       const result = await handleStatus(args);

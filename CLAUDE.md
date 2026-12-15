@@ -96,6 +96,13 @@ MCP Client (Claude Code)
   - `seats.json` holds automatic state only and fails open when unreadable.
     Refusals log one non-counting ledger event; provider-limit failures
     count and carry `error_kind`.
+- **Read-only tool annotations** (`TOOL_ANNOTATIONS` in `server.ts`):
+  `aog_consult`, `aog_usage` and `aog_status` carry `readOnlyHint: true`.
+  Claude Code runs marked calls side by side and queues unmarked ones, so a
+  three-seat review's three consults overlap only because of this mark. Mark
+  nothing that writes the user's files (research, image, build, pipeline).
+  Each call already sends MCP progress (a start line, then "<agent> working…
+  Ns" every 8 s), which Claude Code's terminal draws under the tool call.
 - **Hand-off timeouts** come from `defaults.timeouts` (consult 20 min, 30 at
   xhigh; research 30 min; image 10 min). No retries. Council-internal
   timeouts are unchanged.

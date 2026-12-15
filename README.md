@@ -19,7 +19,9 @@ an eye on each plan's usage limits:
 Each hand-off is **one** model call. There is no daily call cap: near a
 plan's 5-hour or weekly limit, AOG runs a lower-usage Codex or Gemini model
 instead and goes back once the window resets (see [Limits](#limits)). Calls
-to one agent are spaced apart. The multi-agent **council** (every CLI works the task in
+to one agent are spaced apart. `aog_consult` is marked read-only, so Claude
+Code runs consults to different seats side by side, each showing its own
+progress line ("codex working… 16s") while it waits. The multi-agent **council** (every CLI works the task in
 parallel, cross-reviews, a chairman merges) is still here, but only when a
 call asks for it with `mode: "council"`.
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (proposed 3.1.1)
+
+- **Consults to different seats now run side by side in Claude Code.**
+  `aog_consult`, `aog_usage` and `aog_status` declare the MCP
+  `readOnlyHint` annotation. Claude Code queued unmarked tool calls one at a
+  time, so a three-seat review waited for each seat in turn and the later
+  calls showed nothing until the earlier ones finished. No tool, argument or
+  result changed.
+
 ## 3.1.0 (2026-12-14)
 
 No daily call caps. Near a plan's limits AOG runs a lower-usage model
