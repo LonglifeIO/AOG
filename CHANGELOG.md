@@ -8,12 +8,16 @@
   time, so a three-seat review waited for each seat in turn and the later
   calls showed nothing until the earlier ones finished. No tool, argument or
   result changed.
+- **Shorter README.** The README is now a short front door; the detail moved,
+  unchanged apart from links, into `docs/`: setup, tools, limits, seats,
+  configuration, council, security, troubleshooting, migration and
+  development.
 
 ## 3.1.0 (2026-12-14)
 
 No daily call caps. Near a plan's limits AOG runs a lower-usage model
-instead, and goes back after the window resets. See ADR-018 and the README's
-"Limits" section.
+instead, and goes back after the window resets. See ADR-018 and
+[docs/limits.md](docs/limits.md).
 
 - **Removed:** the fixed daily caps (codex 4/10/25, gemini 2/5/12 by preset).
   Presets still parse but set no caps. `budget.max_calls_per_day.<agent>`
@@ -49,8 +53,8 @@ instead, and goes back after the window resets. See ADR-018 and the README's
 The switchboard line: solo by default, three hand-offs (`aog_consult`,
 `aog_research` via `agy`, `aog_image`), a machine-wide usage ledger, seat
 suspension on provider limits, manual seat disables, codex effort defaults
-and config reload without a restart. See the README's "Changed defaults"
-tables and ADR-015 to ADR-017.
+and config reload without a restart. See the "Changed defaults"
+tables in [docs/migration.md](docs/migration.md) and ADR-015 to ADR-017.
 
 ## 2.0.1 and earlier
 
