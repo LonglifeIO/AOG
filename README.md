@@ -136,8 +136,8 @@ work itself. It is there for other MCP clients and for council runs.
   - With `agent: "gemini"`, agy runs instead, with `--sandbox`, and its
     built-in image generator makes the image (a `.jpg`). AOG copies the
     newest image from `~/.gemini/antigravity-cli/brain/<conversation_id>/`.
-    agy rewrites the prompt for its image model, and its records do not name
-    that model. `effort` is ignored. A disabled or suspended gemini seat is
+    agy rewrites the prompt for its image model, and a successful call does
+    not report which image model ran. `effort` is ignored. A disabled or suspended gemini seat is
     refused as usual.
   - Returns `{ path, bytes, agent }`.
 

@@ -163,7 +163,7 @@ export async function handleImage(
         error:
           agent === "codex"
             ? "codex reports its built-in image tool is unavailable on this sign-in (check `codex features list` for image_generation)."
-            : "agy reports its built-in image generation is unavailable on this sign-in.",
+            : "agy reports its built-in image generation is unavailable. agy gives no reason: its image model may be out of capacity (try again later) or the sign-in may lack it.",
         duration_ms: result.duration_ms,
       };
     }
