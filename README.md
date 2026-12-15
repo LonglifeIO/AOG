@@ -69,6 +69,9 @@ Claude when a hand-off is worth a call:
   and Gemini in parallel), for high-stakes or irreversible changes, or when
   you ask;
 - **research** only when the answer needs current sources;
+- **image**: pictures and scenes from Codex (Astra). Dashboards and diagrams
+  are built as code in the session; only when you ask does Gemini make a
+  style mock-up first, or Astra add photo-style imagery;
 - never chain hand-offs without asking.
 
 ### 4. Try it

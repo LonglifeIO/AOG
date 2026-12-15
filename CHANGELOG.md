@@ -28,6 +28,10 @@ instead, and goes back after the window resets. See ADR-018 and the README's
   switch.
 - **Switchboard skill** no longer describes hand-offs as a scarce daily
   budget.
+- **Switchboard skill: visual work.** Pictures and scenes go to `aog_image`
+  (Codex). Dashboards and diagrams are built as code in the session; only on
+  request does Gemini make a style mock-up first, or Codex add photo-style
+  imagery.
 - **Changed:** the `aog_council` alias is now due for removal in 4.0.0, not
   3.1.0, because removing a tool breaks callers.
 

@@ -1,6 +1,6 @@
 ---
 name: aog-switchboard
-description: How Claude Code should use the AOG MCP tools. Do the work yourself; hand off to Codex (aog_consult, aog_image) or Gemini (aog_research) only in the cases listed here, one hand-off at a time.
+description: How Claude Code should use the AOG MCP tools. Do the work yourself; hand off to Codex (aog_consult, aog_image) or Gemini (aog_research, style mock-ups) only in the cases listed here, one hand-off at a time.
 compatibility: claude
 ---
 
@@ -30,13 +30,25 @@ by name.
   `gemini`, then weigh the three answers yourself. Codex runs its default
   model (GPT-6.3 Astra at the time of writing).
 
+## Visual work
+
+- **Pictures and scenes** (illustrations, concept art, photo-style images,
+  including photo-style images inside a dashboard): `aog_image` with the
+  default agent, Codex (GPT-6.3 Astra at the time of writing).
+- **Dashboards and diagrams:** build them yourself, as code (HTML, SVG,
+  charts). Only when the user asks:
+  - a style mock-up from Gemini first (`aog_image` with `agent: "gemini"`),
+    which you then build from; or
+  - photo-style imagery from Astra (`aog_image`, default agent), placed in
+    the page you build.
+
 ## When to hand off
 
 | Tool | Use it only when | Never |
 |------|------------------|-------|
 | `aog_consult` | A big or longer plan, decision or review (all three seats, see above); the change is high-stakes or hard to undo (data migrations, deletes, auth, security, money, public API breaks, force-push-style git); **or** the user asks for a second opinion. | For small decisions, routine edits, style questions, or to double-check yourself out of habit. |
 | `aog_research` | The answer depends on current information you cannot get reliably: recent releases, prices, changed APIs, news. | For anything in the repo or your own knowledge. |
-| `aog_image` | The user asks for an image. Leave `agent` unset (codex) unless the user asks for Gemini. | To illustrate your own answer unprompted. |
+| `aog_image` | The user asks for an image, a picture or scene, a style mock-up, or photo-style imagery for a dashboard (see Visual work). Leave `agent` unset (codex) unless the user asks for Gemini or a style mock-up. | To illustrate your own answer, or to decorate a dashboard or diagram, unprompted. |
 | `aog_usage` | When the user asks, or to see the plan's limit windows before a long run of hand-offs. | — (it makes no model call). |
 
 ## Rules
