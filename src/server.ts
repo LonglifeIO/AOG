@@ -187,7 +187,11 @@ const ConsultSchema = {
 const ImageSchema = {
   prompt: z.string().describe("What the image should show"),
   out_path: z.string().describe("Where to save it (relative to the project root), e.g. assets/hero.png"),
-  effort: EFFORT.optional().describe("Codex reasoning effort. Default: medium (config agents.codex.image_effort)."),
+  agent: z
+    .enum(["codex", "gemini"])
+    .optional()
+    .describe("Which seat makes the image. Default: codex (its built-in image tool). gemini: agy's built-in image generator (saves a .jpg). Pass gemini only when the user asks for it."),
+  effort: EFFORT.optional().describe("Codex reasoning effort. Default: medium (config agents.codex.image_effort). Ignored for gemini."),
   timeout: HANDOFF_TIMEOUT.optional().describe("ms. Default 10 min. Never retried."),
 };
 
@@ -318,7 +322,8 @@ export async function createServer(): Promise<AogServer> {
 
   server.tool(
     "aog_image",
-    "Generate one image with Codex's built-in image tool and save it to out_path. Returns the path. " +
+    "Generate one image and save it to out_path: Codex's built-in image tool by default, or agy's built-in image " +
+    "generator with agent: \"gemini\". Returns the path. " +
     "status 'suspended' or 'disabled' means the seat is closed and nothing ran.",
     ImageSchema,
     async (args, extra) => {

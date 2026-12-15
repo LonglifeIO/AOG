@@ -8,7 +8,8 @@ gives it three hand-offs (no daily caps; a model step-down near each plan's
 limits, see ADR-018):
 - `aog_consult`: one read-only second opinion from codex;
 - `aog_research`: one web-grounded run from gemini via `agy`;
-- `aog_image`: one image from codex's built-in tool.
+- `aog_image`: one image from codex's built-in tool (or agy's, with
+  `agent: "gemini"`).
 
 Solo is the default mode. Council runs only when a call passes
 `mode: "council"`. See `docs/decisions/015-switchboard.md`.
@@ -166,7 +167,7 @@ npm run test:run   # vitest; fixtures only, no live CLI calls
 |------|-------------|
 | `aog_consult` | Read-only second opinion (codex default, effort high). `model` / `effort` per call. Answer + 3-line summary + model/effort that ran. |
 | `aog_research` | Solo: agy web research; AOG writes `research/{slug}.md`. Path + 5-line summary. `mode: "council"` for council. |
-| `aog_image` | Codex built-in image tool → `out_path`. |
+| `aog_image` | Codex built-in image tool → `out_path`. `agent: "gemini"`: agy's image generator (`--sandbox`), copied from `~/.gemini/antigravity-cli/brain/<conversation_id>/`. |
 | `aog_usage` | Today's calls per agent (caps only if a config sets one), config file in force, seat states, codex limit windows, each seat's step-down tier and last switch. No model call. |
 | `aog_build` | Solo: one claude call. `mode: "council"` for the council. |
 | `aog_synthesize` | Research → plan (claude). `then_build: true` chains into `aog_build`. |

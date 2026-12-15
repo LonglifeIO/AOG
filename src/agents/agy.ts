@@ -74,6 +74,11 @@ export function buildAgyArgs(options: SpawnOptions): string[] {
     args.push("--dangerously-skip-permissions");
   }
 
+  // Image calls only need agy's built-in image generator: keep its terminal restricted.
+  if (options.purpose === "image") {
+    args.push("--sandbox");
+  }
+
   return args;
 }
 

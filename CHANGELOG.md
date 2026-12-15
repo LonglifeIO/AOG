@@ -20,6 +20,10 @@ instead, and goes back after the window resets. See ADR-018 and the README's
     (`threshold_percent` sets both windows; `false` turns it off).
   - The reply's `warnings` names the model that ran and why. Each tier change
     logs one `model_switch` event in the usage ledger.
+- **Added: `aog_image` `agent: "gemini"`** (optional; codex stays the
+  default and is unchanged). agy's built-in image generator makes the image
+  under `--sandbox`; AOG copies it from agy's conversation folder. Seat
+  checks apply as for any call.
 - **`aog_usage`** shows each seat's windows, the model in force and the last
   switch.
 - **Switchboard skill** no longer describes hand-offs as a scarce daily

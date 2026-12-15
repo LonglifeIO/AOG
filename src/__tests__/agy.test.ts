@@ -48,6 +48,12 @@ describe("agy args", () => {
     expect(buildAgyArgs({ ...base, allowPermissionBypass: false })).not.toContain("--dangerously-skip-permissions");
   });
 
+  it("passes --sandbox only for image calls", () => {
+    expect(buildAgyArgs({ ...base, allowPermissionBypass: true, purpose: "image" })).toContain("--sandbox");
+    expect(buildAgyArgs({ ...base, allowPermissionBypass: true })).not.toContain("--sandbox");
+    expect(buildAgyArgs({ ...base, readOnly: true })).not.toContain("--sandbox");
+  });
+
   it("passes --model only when given; no default pin", () => {
     expect(buildAgyArgs(base)).not.toContain("--model");
     expect(buildAgyArgs({ ...base, model: "gemini-4-neon-medium" })).toEqual(

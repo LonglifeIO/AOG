@@ -36,7 +36,7 @@ by name.
 |------|------------------|-------|
 | `aog_consult` | A big or longer plan, decision or review (all three seats, see above); the change is high-stakes or hard to undo (data migrations, deletes, auth, security, money, public API breaks, force-push-style git); **or** the user asks for a second opinion. | For small decisions, routine edits, style questions, or to double-check yourself out of habit. |
 | `aog_research` | The answer depends on current information you cannot get reliably: recent releases, prices, changed APIs, news. | For anything in the repo or your own knowledge. |
-| `aog_image` | The user asks for an image. | To illustrate your own answer unprompted. |
+| `aog_image` | The user asks for an image. Leave `agent` unset (codex) unless the user asks for Gemini. | To illustrate your own answer unprompted. |
 | `aog_usage` | When the user asks, or to see the plan's limit windows before a long run of hand-offs. | — (it makes no model call). |
 
 ## Rules

@@ -14,7 +14,7 @@ an eye on each plan's usage limits:
 |----------|-------|--------------|
 | `aog_consult` | Codex (GPT) | One read-only second opinion, plus a 3-line summary |
 | `aog_research` | Gemini, via the Antigravity CLI (`agy`) | One web-grounded research run, saved to `research/{slug}.md` with sources, plus a 5-line summary |
-| `aog_image` | Codex's built-in image tool | One image, saved where you ask |
+| `aog_image` | Codex's built-in image tool (or Gemini via `agy`, with `agent: "gemini"`) | One image, saved where you ask |
 
 Each hand-off is **one** model call. There is no daily call cap: near a
 plan's 5-hour or weekly limit, AOG runs a lower-usage Codex or Gemini model
@@ -87,7 +87,7 @@ Claude when a hand-off is worth a call:
 |------|-----|---------|
 | **`aog_consult`** | Read-only second opinion | codex, one call, `--sandbox read-only` |
 | **`aog_research`** | Web research → `research/{slug}.md` | gemini via agy, solo, read-only; AOG writes the file |
-| **`aog_image`** | One image → `out_path` | codex built-in image tool |
+| **`aog_image`** | One image → `out_path` | codex built-in image tool; `agent: "gemini"` for agy's |
 | **`aog_usage`** | Today's calls, each plan's limit windows, the model step-down in force | no model call |
 | `aog_build` | Implement / fix / refactor | solo: one call to claude. `mode: "council"` for the council |
 | `aog_synthesize` | Research → implementation plan | solo: claude. `then_build: true` chains into `aog_build` |
@@ -133,7 +133,13 @@ work itself. It is there for other MCP clients and for council runs.
     (or `$CODEX_HOME`) to `out_path`.
   - Runs at `medium` effort unless the call passes `effort`. Default timeout
     10 minutes.
-  - Returns `{ path, bytes }`.
+  - With `agent: "gemini"`, agy runs instead, with `--sandbox`, and its
+    built-in image generator makes the image (a `.jpg`). AOG copies the
+    newest image from `~/.gemini/antigravity-cli/brain/<conversation_id>/`.
+    agy rewrites the prompt for its image model, and its records do not name
+    that model. `effort` is ignored. A disabled or suspended gemini seat is
+    refused as usual.
+  - Returns `{ path, bytes, agent }`.
 
 ### Defaults and how to override them
 
