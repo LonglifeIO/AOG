@@ -53,9 +53,10 @@ and what the skill does: [docs/setup.md](docs/setup.md).
 | `aog_image` | Codex's built-in image tool (or Gemini via `agy`, with `agent: "gemini"`) | One image, saved where you ask |
 | `aog_usage` | none (no model call) | Today's calls, each plan's limit windows, the model step-down in force |
 
-You don't call the tools by name; ask Claude, and the skill decides when a
-hand-off is worth a call:
+Ask Claude; the skill decides when a hand-off is worth a call:
 
+> "Ask Codex, Gemini and Claude to review this plan."
+>
 > "Research the current Node.js LTS schedule."
 >
 > "Make a 1024×1024 app icon of a paper plane, save it to assets/icon.png."
@@ -68,8 +69,7 @@ hand-off is worth a call:
   Provider API keys are stripped from those calls by default, so each CLI
   uses its plan, not a metered key.
 - `aog_consult` is marked read-only, so Claude Code runs consults to
-  different seats side by side; images and research can run beside them
-  with `background: true`.
+  different seats side by side; images and research can run beside them.
 - Near 90% of a plan's 5-hour or weekly window, the Codex or Gemini seat runs
   a lower-usage model; the reply's `warnings` says so. A provider limit
   suspends a seat machine-wide until its reset, and you can turn a seat off
