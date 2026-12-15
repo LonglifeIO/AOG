@@ -72,9 +72,16 @@ accepted so older files parse, but set no caps. A project can set
 
 ## Spacing and the ledger
 
-- **Spacing:** calls to one agent never overlap. Each starts at least
-  `min_interval_seconds` after the previous one ended: gemini 30 s, codex
-  10 s by default.
+- **Spacing:** each call to an agent starts at least `min_interval_seconds`
+  after the previous one ended, or started if it is still running: gemini
+  30 s, codex 10 s by default.
+- **One call per seat at a time** in one AOG server, unless
+  `budget.max_concurrent.<agent>` allows more (1 to 4; default 1). With 2,
+  a codex image and a codex consult can run together: the second starts 10 s
+  after the first. Running calls side by side doesn't add calls, but the
+  step-down reads the plan's windows before each call, and those don't yet
+  include a call still running, so near a limit two calls can both run the
+  bigger model. Two `agy` processes at once have not been tested.
 - **Log:** one ledger for the whole machine, `~/.aog/usage.jsonl` (or
   `$AOG_HOME/usage.jsonl`), shared by every project.
   - Each call logs a start and a finish event: timestamp, project, agent,

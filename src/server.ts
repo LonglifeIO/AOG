@@ -10,7 +10,8 @@ import { handleStatus } from "./tools/status.js";
 import { handleCancel } from "./tools/cancel.js";
 import { handleBuild } from "./tools/build.js";
 import { handleSynthesize } from "./tools/synthesize.js";
-import { handleResearch } from "./tools/research.js";
+import { handleResearch, researchMode, soloResearchOutput } from "./tools/research.js";
+import { MAX_WAIT_SECONDS, outputKey, startJob, withOutputClaim } from "./tools/background.js";
 import { handleConsult } from "./tools/consult.js";
 import { handleImage } from "./tools/image.js";
 import { handleUsage } from "./tools/usage.js";
@@ -143,6 +144,13 @@ const ResearchSchema = {
   max_turns: z.number().int().min(1).max(100).optional(),
   max_budget_usd: z.number().min(0).max(50).optional(),
   timeout: HANDOFF_TIMEOUT.optional(),
+  background: z
+    .boolean()
+    .optional()
+    .describe(
+      "Solo research only. Run in the background: return a task_id at once and collect the result later with aog_status { task_id, wait_seconds }. " +
+      "Use it to run this beside consults in the same turn. Default false."
+    ),
 };
 
 const SynthesizeSchema = {
@@ -194,6 +202,13 @@ const ImageSchema = {
     .describe("Which seat makes the image. Default: codex (its built-in image tool). gemini: agy's built-in image generator (saves a .jpg). Pass gemini only when the user asks for it."),
   effort: EFFORT.optional().describe("Codex reasoning effort. Default: medium (config agents.codex.image_effort). Ignored for gemini."),
   timeout: HANDOFF_TIMEOUT.optional().describe("ms. Default 10 min. Never retried."),
+  background: z
+    .boolean()
+    .optional()
+    .describe(
+      "Run in the background: return a task_id at once and collect the result later with aog_status { task_id, wait_seconds }. " +
+      "Use it to run this beside consults in the same turn. Default false."
+    ),
 };
 
 const UsageSchema = {};
@@ -224,6 +239,16 @@ const PipelineSchema = {
 const StatusSchema = {
   task_id: z.string().optional(),
   detail_level: z.enum(["summary", "diffs", "full"]).default("summary"),
+  wait_seconds: z
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_WAIT_SECONDS)
+    .optional()
+    .describe(
+      "With the task_id of a background job: wait up to this long for it to finish (returns as soon as it does; " +
+      "status 'running' if the time runs out). Default 0."
+    ),
 };
 
 const CancelSchema = {
@@ -296,10 +321,18 @@ export async function createServer(): Promise<AogServer> {
     "with sources and returns the path plus a 5-line summary. Use only when the answer needs current sources. " +
     "Pass mode: 'council' for the multi-agent council path. status 'suspended' or 'disabled' means the seat is closed and nothing ran.",
     ResearchSchema,
-    async (args, extra) => {
+    async ({ background, ...args }, extra) => {
       await fresh();
+      const solo = researchMode(args, agentManager) === "solo";
+      const shown = solo ? await soloResearchOutput(args) : null;
+      const out = shown ? { shown, key: outputKey(shown) } : null;
+      if (background) {
+        if (!solo) throw new Error("aog_research: background runs solo research only, not mode: \"council\".");
+        const started = await startJob("aog_research", out, () => handleResearch(args, agentManager, worktreeManager));
+        return { content: [{ type: "text" as const, text: JSON.stringify(started) }] };
+      }
       const progress = createProgressReporter("research", extra);
-      const result = await handleResearch(args, agentManager, worktreeManager, progress);
+      const result = await withOutputClaim("aog_research", out, () => handleResearch(args, agentManager, worktreeManager, progress));
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     }
   );
@@ -342,10 +375,15 @@ export async function createServer(): Promise<AogServer> {
     "generator with agent: \"gemini\". Returns the path. " +
     "status 'suspended' or 'disabled' means the seat is closed and nothing ran.",
     ImageSchema,
-    async (args, extra) => {
+    async ({ background, ...args }, extra) => {
       await fresh();
+      const out = args.out_path?.trim() ? { shown: args.out_path, key: outputKey(args.out_path) } : null;
+      if (background) {
+        const started = await startJob("aog_image", out, () => handleImage(args, agentManager));
+        return { content: [{ type: "text" as const, text: JSON.stringify(started) }] };
+      }
       const progress = createProgressReporter("image", extra);
-      const result = await handleImage(args, agentManager, progress);
+      const result = await withOutputClaim("aog_image", out, () => handleImage(args, agentManager, progress));
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     }
   );
@@ -379,12 +417,13 @@ export async function createServer(): Promise<AogServer> {
 
   server.tool(
     "aog_status",
-    "Check the status of a running or completed AOG session.",
+    "Check the status of a running or completed AOG session. For a background aog_image / aog_research job, pass its " +
+    "task_id (and wait_seconds to wait for it): the reply holds the same result the call would have returned.",
     StatusSchema,
     TOOL_ANNOTATIONS.aog_status,
-    async (args) => {
+    async (args, extra) => {
       await fresh();
-      const result = await handleStatus(args);
+      const result = await handleStatus(args, extra.signal);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     }
   );

@@ -416,16 +416,31 @@ export class AgentManager {
     // 3. Caps (only if a config sets one) and spacing; then, once it is this
     //    call's turn, the step-down (codex or gemini near its plan limits: a
     //    lower-usage model, not a refusal); then the call. One attempt; never retried.
+    //    While this call waited for a slot or for spacing, another call may
+    //    have hit the provider limit: check the seat again at admission
+    //    (not for the probe, which is the call meant to find out).
     const chosen: { step: StepDownInfo | null } = { step: null };
+    const recheck = admit.probe
+      ? undefined
+      : async (): Promise<AgentResult | null> => {
+          const rec = await this.seats.record(agent);
+          const now = this.clock.now();
+          if (!rec.suspended || now >= Date.parse(rec.suspended.resets_at)) return null;
+          await this.ledger.logRefusal(agent, meta, "suspended");
+          return stamp(this.suspendedRefusal(agent, spawnOptions, rec.suspended, "waiting for reset", now));
+        };
     const runMeta = agent === "codex" || agent === "gemini"
-      ? { ...meta, prepare: async () => (chosen.step = await this.stepDownFor(agent, meta.purpose, spawnOptions.model)) }
-      : meta;
+      ? { ...meta, recheck, prepare: async () => (chosen.step = await this.stepDownFor(agent, meta.purpose, spawnOptions.model)) }
+      : { ...meta, recheck };
     const startedAt = this.clock.now();
     try {
-      const result = await this.ledger.run(agent, runMeta, async () =>
-        this.withLimit(await spawner.spawn(chosen.step ? { ...spawnOptions, model: chosen.step.model } : spawnOptions))
-      );
-      await this.settle(agent, result, { probe: admit.probe, callId, startedAt });
+      // Settle (suspend on a provider limit) inside the call, before its slot
+      // frees, so a call waiting for that slot sees the suspension.
+      const result = await this.ledger.run(agent, runMeta, async () => {
+        const r = this.withLimit(await spawner.spawn(chosen.step ? { ...spawnOptions, model: chosen.step.model } : spawnOptions));
+        await this.settle(agent, r, { probe: admit.probe, callId, startedAt });
+        return r;
+      });
       const step = chosen.step;
       return stamp(step ? { ...result, stepDown: step, warnings: [step.reason, ...(result.warnings ?? [])] } : result);
     } finally {
@@ -547,6 +562,28 @@ export class AgentManager {
    * errors (unreadable file, busy lock) fail open: seats.json holds no
    * manual state, so the worst case is one call that hits the limit again.
    */
+  /** The refusal for a call to a suspended seat. */
+  private suspendedRefusal(
+    agent: AgentId,
+    options: SpawnOptions,
+    sus: NonNullable<SeatRecord["suspended"]>,
+    recovery: "waiting for reset" | "probing elsewhere",
+    now: number
+  ): AgentResult {
+    const left = Math.max(1, Math.ceil((Date.parse(sus.resets_at) - now) / MIN));
+    const when = recovery === "probing elsewhere"
+      ? "; its reset has passed and another call is checking whether it has recovered."
+      : `; resets ${localTime(sus.resets_at)} local (in ${formatMinutes(left)}, ${sus.reset_source === "provider" ? "from the provider" : "cooldown"}), then AOG lets one call through to check.`;
+    return this.refusal(agent, options, "suspended", {
+      state: "suspended",
+      reason: sus.reason,
+      since: sus.since,
+      resets_at: sus.resets_at,
+      reset_source: sus.reset_source,
+      recovery,
+    }, `${agent} is suspended: provider ${sus.reason === "provider_auth" ? "sign-in failure" : "usage limit"} (${sus.reason}) since ${localTime(sus.since)}${when} Not called; ${recovery === "probing elsewhere" ? "try again in a few minutes" : "don't retry before then"}.`);
+  }
+
   private async admit(agent: AgentId, options: SpawnOptions, callId: string, leaseMs: number): Promise<{ refuse: AgentResult | null; probe: boolean }> {
     const go = { refuse: null, probe: false };
     try {
@@ -554,24 +591,10 @@ export class AgentManager {
       const s = rec.suspended;
       if (!s) return go;
       const now = this.clock.now();
-      const refuse = (recovery: "waiting for reset" | "probing elsewhere", r: SeatRecord = rec) => {
-        const sus = r.suspended ?? s;
-        const left = Math.max(1, Math.ceil((Date.parse(sus.resets_at) - now) / MIN));
-        const when = recovery === "probing elsewhere"
-          ? "; its reset has passed and another call is checking whether it has recovered."
-          : `; resets ${localTime(sus.resets_at)} local (in ${formatMinutes(left)}, ${sus.reset_source === "provider" ? "from the provider" : "cooldown"}), then AOG lets one call through to check.`;
-        return {
-          refuse: this.refusal(agent, options, "suspended", {
-            state: "suspended",
-            reason: sus.reason,
-            since: sus.since,
-            resets_at: sus.resets_at,
-            reset_source: sus.reset_source,
-            recovery,
-          }, `${agent} is suspended: provider ${sus.reason === "provider_auth" ? "sign-in failure" : "usage limit"} (${sus.reason}) since ${localTime(sus.since)}${when} Not called; ${recovery === "probing elsewhere" ? "try again in a few minutes" : "don't retry before then"}.`),
-          probe: false,
-        };
-      };
+      const refuse = (recovery: "waiting for reset" | "probing elsewhere", r: SeatRecord = rec) => ({
+        refuse: this.suspendedRefusal(agent, options, r.suspended ?? s, recovery, now),
+        probe: false,
+      });
       // A cooldown is never cut short: for gemini it only exists because
       // agy usage showed no exhaustion when the call failed.
       if (now < Date.parse(s.resets_at)) return refuse("waiting for reset");

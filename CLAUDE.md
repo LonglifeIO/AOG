@@ -103,6 +103,26 @@ MCP Client (Claude Code)
   nothing that writes the user's files (research, image, build, pipeline).
   Each call already sends MCP progress (a start line, then "<agent> working…
   Ns" every 8 s), which Claude Code's terminal draws under the tool call.
+- **Parallel jobs (notes/2026-12-15-parallel-jobs.md).**
+  - `background: true` on `aog_image` and solo `aog_research`
+    (`tools/background.ts`): the call returns a `bg-` task id at once and the
+    job runs in this server through the same handler. Its record
+    (`.aog/sessions/<id>.json`, mode `background`) is written before the
+    call returns, heartbeats every 30 s, and ends holding the foreground
+    result. `aog_status { task_id, wait_seconds }` collects it; `lost` = the
+    record says running but its server is gone (stale heartbeat, or not in
+    this server's memory). A job never rejects; `index.ts` logs any stray
+    rejection instead of exiting. Background jobs get no progress reporter.
+    Claude Code's MCP task augmentation was probed (2.1.348) and is not
+    used by it, so this is AOG's own mechanism.
+  - Output claims: one job per resolved output path per server, foreground
+    and background (`withOutputClaim`, `startJob`).
+  - `budget.max_concurrent.<agent>` (1–4, default 1): `UsageLedger.run`
+    takes a slot first, then passes the per-seat admission gate (cap,
+    spacing re-read until no wait is left, seat `recheck`, step-down
+    `prepare`, start event), then runs the call outside the gate. With 1 it
+    is the old per-seat lock. `spawn` settles a provider limit inside the
+    call, before the slot frees, so a waiting call sees the suspension.
 - **Hand-off timeouts** come from `defaults.timeouts` (consult 20 min, 30 at
   xhigh; research 30 min; image 10 min). No retries. Council-internal
   timeouts are unchanged.
@@ -138,7 +158,8 @@ MCP Client (Claude Code)
   `gemini.ts`), `generic.ts`, and `manager.ts` (config wiring + ledger).
 - `src/tools/`:
   - `consult.ts`, `research.ts`, `image.ts`, `usage.ts`, plus `handoff.ts`
-    (summary and URL helpers);
+    (summary and URL helpers) and `background.ts` (background jobs, output
+    claims);
   - `build.ts`, `synthesize.ts`, `pipeline.ts`, `status.ts`, `cancel.ts`,
     and `delegate.ts` (solo helper).
 - `src/utils/budget.ts`: `UsageLedger`, optional caps and their sources,
@@ -179,7 +200,7 @@ npm run test:run   # vitest; fixtures only, no live CLI calls
 | `aog_build` | Solo: one claude call. `mode: "council"` for the council. |
 | `aog_synthesize` | Research → plan (claude). `then_build: true` chains into `aog_build`. |
 | `aog_pipeline` | Named multi-stage YAML pipeline. |
-| `aog_status` / `aog_cancel` | Inspect / stop a session. |
+| `aog_status` / `aog_cancel` | Inspect / stop a session. `aog_status { task_id, wait_seconds }` collects a background job (`aog_cancel` does not stop one yet). |
 | `aog_council` | **Deprecated alias** → `aog_build` mode=council. Removed in v4.0.0 (removing a tool breaks callers). |
 
 ## Conventions

@@ -12,6 +12,20 @@
   unchanged apart from links, into `docs/`: setup, tools, limits, seats,
   configuration, council, security, troubleshooting, migration and
   development.
+- **Images and research can run beside consults.** `aog_image` and solo
+  `aog_research` take `background: true`: the call returns a task id at
+  once, and `aog_status { task_id, wait_seconds }` returns the same result
+  the call would have. A job lives as long as its AOG server (`lost`
+  otherwise). Foreground stays the default. See
+  [docs/tools.md](docs/tools.md#background-jobs).
+- **More than one call per seat at once, opt-in:**
+  `budget.max_concurrent.<agent>` (1–4, default 1, which is the old
+  behaviour). Spacing still applies between starts.
+- Spacing re-reads the ledger after its wait, so a call that ended during the
+  wait is counted from its end; a call that waited while another call hit
+  the provider limit is refused instead of sent; one job at a time may write
+  a given output path in one AOG server; session files are written through
+  a unique temp file each time.
 
 ## 3.1.0 (2026-12-14)
 

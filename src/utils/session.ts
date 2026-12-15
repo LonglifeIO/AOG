@@ -1,4 +1,5 @@
-import { writeFile, readFile, mkdir } from "node:fs/promises";
+import { writeFile, readFile, mkdir, rename } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 const SESSIONS_DIR = join(process.cwd(), ".aog", "sessions");
@@ -10,9 +11,10 @@ const SESSIONS_DIR = join(process.cwd(), ".aog", "sessions");
 export async function saveSession(taskId: string, data: Record<string, unknown>): Promise<void> {
   await mkdir(SESSIONS_DIR, { recursive: true });
   const filePath = join(SESSIONS_DIR, `${taskId}.json`);
-  const tmpPath = filePath + ".tmp";
+  // A temp name per write: two writers (a job and its heartbeat, or two
+  // servers) never share one, and a reader only ever sees a whole file.
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   await writeFile(tmpPath, JSON.stringify(data, null, 2), "utf-8");
-  const { rename } = await import("node:fs/promises");
   await rename(tmpPath, filePath);
 }
 

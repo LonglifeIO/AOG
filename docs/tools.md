@@ -20,7 +20,7 @@ Priorities: fewer model calls, less back-and-forth, short answers.
 | `aog_build` | Implement / fix / refactor | solo: one call to claude. `mode: "council"` for the council |
 | `aog_synthesize` | Research → implementation plan | solo: claude. `then_build: true` chains into `aog_build` |
 | `aog_pipeline` | Multi-stage YAML workflow | per template |
-| `aog_status` / `aog_cancel` | Inspect / stop a session | — |
+| `aog_status` / `aog_cancel` | Inspect / stop a session; collect a background image or research job | — |
 | `aog_council` | **Deprecated alias** → `aog_build` with `mode: "council"` | removed in v4.0.0 |
 
 With Claude Code as the client you rarely need `aog_build`; Claude does the
@@ -69,6 +69,27 @@ work itself. It is there for other MCP clients and for council runs.
     refused as usual.
   - Returns `{ path, bytes, agent }`.
 
+## Background jobs
+
+`background: true` on `aog_image` and (solo) `aog_research`:
+
+- Claude Code runs calls that may write files one at a time, so a foreground
+  image or research call holds up the consults after it. In the background
+  the call returns at once with `{ status: "started", task_id, out_path }`,
+  and the job runs inside the AOG server through the same code path, seats,
+  step-down and ledger included.
+- Collect it with `aog_status { task_id, wait_seconds }`. `aog_status` is
+  read-only, so it runs beside consults. It returns as soon as the job ends,
+  with `result` holding exactly what the foreground call would have
+  returned; `status: "running"` if `wait_seconds` (up to 1800) runs out.
+- A job lives as long as its AOG server. If the server stops first (the
+  Claude Code session ends), the job reads as `lost`. `aog_cancel` can't
+  stop a background job yet; it says so.
+- One job at a time may write a given output path in one AOG server; a
+  second call to the same path is refused until the first ends.
+- The skill's pattern: background image or research first, then the
+  consults in parallel, then `aog_status`.
+
 ## Defaults and how to override them
 
 A per-call argument wins over `aog.config.yaml`, and the config file wins over
@@ -89,6 +110,7 @@ after you create or edit it, so no restart is needed.
 | Daily caps | none | — | `budget.max_calls_per_day.<agent>` (optional runaway guard) |
 | Model step-down | at 90% of the 5-hour window (`five_hour_percent`): codex `gpt-6.2-sol`, gemini `gemini-4-carbon-high`; at 90% of the weekly window (`weekly_percent`): codex `gpt-6-luna`, gemini `gemini-4-hydrogen-high` | — | `agents.codex.step_down`, `agents.gemini.step_down` |
 | Spacing between calls | codex 10 s, gemini 30 s | — | `budget.min_interval_seconds.<agent>` |
+| Calls per seat at once (one AOG server) | 1 | — | `budget.max_concurrent.<agent>` (1–4) |
 | Inline limit for `context_file` | 120,000 bytes (macOS/Linux), 24,000 characters (Windows) | — | — (set by the OS limit on one argument) |
 
 **Effort overrides a project's Codex config.** AOG always passes

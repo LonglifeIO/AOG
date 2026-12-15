@@ -12,6 +12,12 @@ async function main(): Promise<void> {
     console.log(pkg.version);
     return;
   }
+  // Backstop: background jobs catch their own errors, but a stray rejection
+  // must not end the server (Claude Code does not restart an MCP server that
+  // exited, and every call in flight would be lost with it).
+  process.on("unhandledRejection", (reason) => {
+    console.error("[aog] unhandled rejection (server kept running):", reason);
+  });
   const server = await createServer();
   await server.start();
 }

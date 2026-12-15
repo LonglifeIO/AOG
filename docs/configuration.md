@@ -15,6 +15,8 @@ budget:
   min_interval_seconds:
     gemini: 30
     codex: 10
+  max_concurrent:       # calls per seat at once in one AOG server (default 1)
+    codex: 2
 
 seats:                  # provider suspension (see seats.md)
   cooldown_minutes: 60  # when the provider gives no reset time; doubles per failed probe

@@ -131,6 +131,7 @@ function mergeConfig(defaults: AogConfig, overrides: Partial<AogConfig>): AogCon
       ...overrides.budget,
       max_calls_per_day: { ...defaults.budget.max_calls_per_day, ...overrides.budget?.max_calls_per_day },
       min_interval_seconds: { ...defaults.budget.min_interval_seconds, ...overrides.budget?.min_interval_seconds },
+      max_concurrent: { ...defaults.budget.max_concurrent, ...overrides.budget?.max_concurrent },
     },
     defaults: {
       ...defaults.defaults,

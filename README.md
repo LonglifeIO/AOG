@@ -68,7 +68,8 @@ hand-off is worth a call:
   Provider API keys are stripped from those calls by default, so each CLI
   uses its plan, not a metered key.
 - `aog_consult` is marked read-only, so Claude Code runs consults to
-  different seats side by side.
+  different seats side by side; images and research can run beside them
+  with `background: true`.
 - Near 90% of a plan's 5-hour or weekly window, the Codex or Gemini seat runs
   a lower-usage model; the reply's `warnings` says so. A provider limit
   suspends a seat machine-wide until its reset, and you can turn a seat off

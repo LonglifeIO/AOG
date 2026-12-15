@@ -1,6 +1,6 @@
 ---
 name: aog-switchboard
-description: How Claude Code should use the AOG MCP tools. Do the work yourself; hand off to Codex (aog_consult, aog_image) or Gemini (aog_research, style mock-ups) only in the cases listed here, one hand-off at a time.
+description: How Claude Code should use the AOG MCP tools. Do the work yourself; hand off to Codex (aog_consult, aog_image) or Gemini (aog_research, style mock-ups) only in the cases listed here; images and research can run in the background beside consults.
 compatibility: claude
 ---
 
@@ -41,6 +41,25 @@ by name.
     which you then build from; or
   - photo-style imagery from Astra (`aog_image`, default agent), placed in
     the page you build.
+
+## Several hand-offs in one turn
+
+Claude Code runs `aog_consult` and `aog_status` side by side, but runs
+`aog_image` and `aog_research` one at a time, and they hold up the calls
+after them. When a turn needs an image or research **and** consults (for
+example a three-seat review while an image is made):
+
+1. Call `aog_image` / `aog_research` with `background: true` first. It
+   returns at once with a `task_id`.
+2. Then send the consults in parallel, as usual.
+3. Collect with `aog_status { task_id, wait_seconds: 600 }` (it returns as
+   soon as the job ends; `status: "running"` if the time runs out, so call it
+   again). Its `result` is what the call would have returned. Collect before
+   you end the turn.
+
+For a single image or research call on its own, leave `background` unset.
+`status: "lost"` means the AOG server that ran the job stopped: check
+`out_path`, tell the user, and don't rerun it without asking.
 
 ## When to hand off
 

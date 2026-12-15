@@ -36,6 +36,22 @@ interface ResearchArgs {
   timeout?: number;
 }
 
+/** The mode a research call runs in: its own `mode`, else the config default (solo). */
+export function researchMode(args: { mode?: "council" | "solo" }, agentManager: AgentManager): "council" | "solo" {
+  return args.mode ?? agentManager.getConfig()?.defaults.mode ?? "solo";
+}
+
+/**
+ * Where solo research will write: the caller's output_path, else
+ * research/<slug>.md from the question. Null when there is no question yet
+ * (the call itself then fails with the reason).
+ */
+export async function soloResearchOutput(args: { question?: string; task_file?: string; output_path?: string }): Promise<string | null> {
+  if (args.output_path) return args.output_path;
+  const question = await resolveTask({ task: args.question, task_file: args.task_file }).catch(() => "");
+  return question.trim() ? `research/${slugify(question)}.md` : null;
+}
+
 /**
  * aog_research — investigate a question and write structured findings.
  *
@@ -50,10 +66,7 @@ export async function handleResearch(
   worktreeManager: WorktreeManager,
   progress?: ProgressReporter
 ): Promise<Record<string, unknown>> {
-  const defaultMode = agentManager.getConfig()?.defaults.mode ?? "solo";
-  const mode = args.mode ?? defaultMode;
-
-  if (mode === "solo") {
+  if (researchMode(args, agentManager) === "solo") {
     return runSoloResearch(args, agentManager, progress);
   }
   return runCouncilResearch(args, agentManager, worktreeManager, progress);
